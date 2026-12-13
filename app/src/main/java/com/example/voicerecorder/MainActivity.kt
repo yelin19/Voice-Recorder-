@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,8 +79,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 private data class DatasetFile(val name: String, val uri: Uri, val mimeType: String)
@@ -185,6 +189,78 @@ private suspend fun exportDatasetFiles(context: Context, voiceName: String, voic
     pairs.size
 }
 
+private fun aiChatEndpoint(rawUrl: String): String {
+    val trimmed = rawUrl.trim().trimEnd('/')
+    return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
+}
+
+private fun phrasePrompt(level: PhraseLevel, count: Int): String = """
+မြန်မာဘာသာ offline TTS voice dataset အတွက် အသံသွင်းရန် စကားစု $count ခု ရေးပေးပါ။
+အဆင့်: ${level.title}
+လိုအပ်ချက်: ${level.description}
+
+Level 1 ဖြစ်လျှင် အသုံးများသော စကားလုံးနှင့် စကားလုံးတိုစပ်များကို ရေးပါ။
+Level 2 ဖြစ်လျှင် ၂ မှ ၇ စကားလုံးခန့်ရှိသော နေ့စဉ်သုံး စကားစုတိုများကို ရေးပါ။
+Level 3 ဖြစ်လျှင် ၆ မှ ၂၀ စကားလုံးခန့်ရှိသော သဘာဝကျပြီး အဓိပ္ပာယ်ပြည့်စုံသည့် စာကြောင်းများကို ရေးပါ။
+
+စည်းမျဉ်းများ:
+1. မြန်မာစာကိုသာ သုံးပါ။
+2. စာကြောင်းတိုင်း အဓိပ္ပာယ်ရှိပြီး စာလုံးပေါင်းမှန်ရမည်။
+3. စာကြောင်းများ ထပ်မနေစေရ။
+4. နံပါတ်စဉ်၊ bullet၊ quotation mark၊ explanation၊ emotion tag၊ SSML မထည့်ပါနှင့်။
+5. စကားကြောင်းတစ်ကြောင်းလျှင် line တစ်ကြောင်းသာ အသုံးပြုပါ။
+6. အသံသွင်းရန် သဘာဝကျသော punctuation ကိုသာ ထည့်ပါ။
+စာကြောင်းများကိုသာ ပြန်ပေးပါ။
+""".trimIndent()
+
+private suspend fun generateBurmesePhrases(
+    endpoint: String,
+    apiKey: String,
+    model: String,
+    level: PhraseLevel,
+    count: Int
+): List<String> = withContext(Dispatchers.IO) {
+    val request = JSONObject().apply {
+        put("model", model)
+        put("temperature", 0.7)
+        put("max_tokens", (count * 32).coerceIn(256, 4096))
+        put("messages", JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", "You create accurate Burmese speech dataset lines. Output only one Burmese phrase per line."))
+            put(JSONObject().put("role", "user").put("content", phrasePrompt(level, count)))
+        })
+    }
+    val connection = URL(aiChatEndpoint(endpoint)).openConnection() as HttpURLConnection
+    try {
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 90_000
+        connection.doOutput = true
+        connection.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
+        val status = connection.responseCode
+        val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        if (status !in 200..299) {
+            val errorMessage = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull()
+            error("AI request failed ($status): ${errorMessage?.takeIf { it.isNotBlank() } ?: body.take(240)}")
+        }
+        val content = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)
+            ?.optJSONObject("message")?.optString("content").orEmpty()
+        val parsed = content.lines().mapNotNull { line ->
+            line.trim()
+                .removePrefix("```").removeSuffix("```").trim()
+                .replace(Regex("^\\s*(?:[-*•]|\\d+[.)])\\s*"), "")
+                .removeSurrounding("\"").trim()
+                .takeIf { it.isNotBlank() && it.length >= 2 }
+        }.distinct()
+        if (parsed.isEmpty()) error("AI က စကားစုမပြန်ပေးပါ")
+        parsed.take(count)
+    } finally {
+        connection.disconnect()
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -211,13 +287,21 @@ private data class CurrentRecording(val pcm: ByteArray, val durationMs: Long)
 private fun VoiceRecorderScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val aiPrefs = remember { context.getSharedPreferences("ai_phrase_generator", Context.MODE_PRIVATE) }
     var voiceName by remember { mutableStateOf("") }
     var voiceId by remember { mutableStateOf("") }
+    var aiEndpoint by remember { mutableStateOf(aiPrefs.getString("endpoint", "https://api.openai.com/v1") ?: "https://api.openai.com/v1") }
+    var aiApiKey by remember { mutableStateOf(aiPrefs.getString("api_key", "") ?: "") }
+    var aiModel by remember { mutableStateOf(aiPrefs.getString("model", "gpt-4o-mini") ?: "gpt-4o-mini") }
+    var showAiSettings by remember { mutableStateOf(false) }
+    var aiBusy by remember { mutableStateOf(false) }
+    var generationCountText by remember { mutableStateOf("25") }
     var selectedLevel by remember { mutableStateOf(PhraseLevel.LEVEL_1) }
     var levelMenu by remember { mutableStateOf(false) }
     var selectedPhrase by remember { mutableStateOf(0) }
     var customPhrase by remember { mutableStateOf("") }
     var phrases by remember { mutableStateOf(PhraseCatalog.byLevel.getValue(PhraseLevel.LEVEL_1)) }
+    var generatedByLevel by remember { mutableStateOf(PhraseLevel.entries.associateWith { emptyList<String>() }) }
     var recording by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var current by remember { mutableStateOf<CurrentRecording?>(null) }
@@ -231,7 +315,7 @@ private fun VoiceRecorderScreen() {
 
     fun selectLevel(level: PhraseLevel) {
         selectedLevel = level
-        phrases = PhraseCatalog.byLevel.getValue(level)
+        phrases = (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty()).distinct()
         selectedPhrase = 0
         current = null
         trimStart = 0f
@@ -366,12 +450,44 @@ private fun VoiceRecorderScreen() {
         }
     }
 
+    fun generateAiPhrases() {
+        val key = aiApiKey.trim()
+        val model = aiModel.trim()
+        val count = generationCountText.toIntOrNull()?.coerceIn(1, 100) ?: 25
+        if (key.isBlank()) {
+            showAiSettings = true
+            message = "AI phrase generate လုပ်ရန် AI API key ကို ထည့်ပါ။"
+            return
+        }
+        if (model.isBlank()) {
+            showAiSettings = true
+            message = "AI model name ကို ထည့်ပါ။"
+            return
+        }
+        aiBusy = true
+        message = "${selectedLevel.title} အတွက် AI စကားစုတွေ ရေးနေပါတယ်…"
+        scope.launch {
+            try {
+                val generated = generateBurmesePhrases(aiEndpoint, key, model, selectedLevel, count)
+                val merged = (generatedByLevel[selectedLevel].orEmpty() + generated).distinct()
+                generatedByLevel = generatedByLevel + (selectedLevel to merged)
+                phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + merged).distinct()
+                aiPrefs.edit().putString("endpoint", aiEndpoint.trim()).putString("model", model).putString("api_key", key).apply()
+                message = "${selectedLevel.title} အတွက် စကားစု ${generated.size} ခု ထည့်ပြီးပါပြီ။"
+            } catch (error: Throwable) {
+                message = error.message ?: "AI phrase generate မအောင်မြင်ပါ။"
+            } finally {
+                aiBusy = false
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else message = "Microphone permission မရသေးပါ။"
     }
 
     DisposableEffect(Unit) { onDispose { stopRecording(); recorderJob?.cancel(); player?.release() } }
-    LaunchedEffect(selectedLevel) { phrases = PhraseCatalog.byLevel.getValue(selectedLevel) }
+    LaunchedEffect(selectedLevel) { phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty()).distinct() }
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -427,6 +543,30 @@ private fun VoiceRecorderScreen() {
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(customPhrase, { customPhrase = it }, label = { Text("Custom phrase ထည့်ရန်") }, modifier = Modifier.fillMaxWidth(), singleLine = false)
             TextButton(onClick = { if (customPhrase.isNotBlank()) { phrases = phrases + customPhrase.trim(); customPhrase = "" } }) { Text("စာကြောင်းထည့်မည်") }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("AI Burmese phrase generator", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { showAiSettings = !showAiSettings }) { Text(if (showAiSettings) "ပိတ်မည်" else "Settings") }
+            }
+            if (showAiSettings) {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("OpenAI-compatible API သုံးပါ။ API key ကို ဒီဖုန်းထဲမှာသာ သိမ်းပါမည်။", fontSize = 12.sp, color = Color(0xFFB8C0D5))
+                        OutlinedTextField(aiEndpoint, { aiEndpoint = it }, label = { Text("API URL (base သို့ chat/completions)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(aiApiKey, { aiApiKey = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(aiModel, { aiModel = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(generationCountText, { generationCountText = it.filter(Char::isDigit).take(3) }, label = { Text("အရေအတွက် (1–100)") }, modifier = Modifier.weight(1f), singleLine = true)
+                            Button(onClick = {
+                                aiPrefs.edit().putString("endpoint", aiEndpoint.trim()).putString("api_key", aiApiKey.trim()).putString("model", aiModel.trim()).apply()
+                                message = "AI settings ကို ဖုန်းထဲမှာ သိမ်းပြီးပါပြီ။"
+                            }, modifier = Modifier.align(Alignment.CenterVertically)) { Text("Save") }
+                        }
+                        Button(onClick = { generateAiPhrases() }, enabled = !aiBusy, modifier = Modifier.fillMaxWidth()) {
+                            if (aiBusy) LinearProgressIndicator(Modifier.weight(1f)) else Text("${selectedLevel.title} — Generate with AI")
+                        }
+                    }
+                }
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(phrases) { index, phrase ->
                     TextButton(onClick = { selectedPhrase = index; current = null; trimStart = 0f; trimEnd = 0f }, modifier = Modifier.fillMaxWidth()) {
