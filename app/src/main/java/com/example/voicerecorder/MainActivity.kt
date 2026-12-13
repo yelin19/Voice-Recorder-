@@ -11,17 +11,26 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +38,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
@@ -66,9 +76,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -268,6 +282,10 @@ private suspend fun generateBurmesePhrases(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent { VoiceRecorderTheme { VoiceRecorderScreen() } }
     }
 }
@@ -389,9 +407,26 @@ private fun backupImportedPhrases(context: Context, records: List<ImportedPhrase
     }.onFailure { context.contentResolver.delete(uri, null, null) }
 }
 
+
+/**
+ * Scrolls the field into view when it gains focus. The delay lets the IME animation finish so the
+ * (already shrunk by imePadding) viewport is final before we ask the parent LazyColumn to scroll.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.bringIntoViewOnFocus(): Modifier = composed {
+    val requester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    this.bringIntoViewRequester(requester).onFocusEvent { focus ->
+        if (focus.isFocused) scope.launch { delay(350); requester.bringIntoView() }
+    }
+}
+
+// Index of the "current phrase + Record/Play" card in the root LazyColumn (see VoiceRecorderScreen).
+private const val RECORD_CARD_INDEX = 4
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceRecorderScreen() {
+internal fun VoiceRecorderScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val aiPrefs = remember { context.getSharedPreferences("ai_phrase_generator", Context.MODE_PRIVATE) }
@@ -638,139 +673,262 @@ private fun VoiceRecorderScreen() {
         phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty() + imported).distinct()
     }
 
+    val listState = rememberLazyListState()
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val currentPhrase = phrases.getOrNull(selectedPhrase)
+    val canPlay = current != null
+    val canSave = current != null && currentPhrase != null
+
+    LaunchedEffect(message) { message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
+
     Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Text("Offline Voice Recorder", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("WAV + TXT dataset ကို တစ်ကြောင်းချင်း ဖန်တီးပါ", color = Color(0xFFB8C0D5), fontSize = 13.sp)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(voiceName, { voiceName = it }, label = { Text("Voice name") }, modifier = Modifier.weight(1f), singleLine = true)
-                OutlinedTextField(voiceId, { voiceId = it }, label = { Text("Voice ID") }, modifier = Modifier.weight(1f), singleLine = true)
-            }
-            TextButton(onClick = { refreshDatasetPackage() }, modifier = Modifier.align(Alignment.End)) { Text("Update dataset package") }
-            Spacer(Modifier.height(8.dp))
-            Box {
-                OutlinedButton(onClick = { levelMenu = true }) { Text(selectedLevel.title) }
-                DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
-                    PhraseLevel.entries.forEach { level -> DropdownMenuItem(text = { Text(level.title) }, onClick = { selectLevel(level); levelMenu = false }) }
+        // ONE scroll container for the whole screen. Everything below is an item of this LazyColumn,
+        // including the phrase list (no nested LazyColumn, no weight(1f)).
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .navigationBarsPadding()
+                .testTag("screen_list"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 16.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 0 — header
+            item(key = "header") {
+                Column {
+                    Text("Offline Voice Recorder", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("WAV + TXT dataset ကို တစ်ကြောင်းချင်း ဖန်တီးပါ", color = Color(0xFFB8C0D5), fontSize = 13.sp)
                 }
             }
-            Text(selectedLevel.description, color = Color(0xFFB8C0D5), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("သိမ်းပြီး: $savedCount", color = Color(0xFF64E5FF), modifier = Modifier.weight(1f))
-                Text("စာကြောင်း ${selectedPhrase + 1}/${phrases.size}", color = Color(0xFFB8C0D5))
+
+            // 1 — voice name / id
+            item(key = "voice_fields") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        voiceName, { voiceName = it }, label = { Text("Voice name") },
+                        modifier = Modifier.weight(1f).testTag("voice_name").bringIntoViewOnFocus(), singleLine = true
+                    )
+                    OutlinedTextField(
+                        voiceId, { voiceId = it }, label = { Text("Voice ID") },
+                        modifier = Modifier.weight(1f).testTag("voice_id").bringIntoViewOnFocus(), singleLine = true
+                    )
+                }
             }
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(phrases.getOrNull(selectedPhrase) ?: "စာကြောင်းမရှိပါ", fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = {
-                            if (recording) stopRecording() else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording() else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }, modifier = Modifier.weight(1f)) {
-                            Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, null)
-                            Spacer(Modifier.size(6.dp)); Text(if (recording) "Stop" else "Record")
-                        }
-                        OutlinedButton(onClick = { if (isPreviewing) stopPreview() else previewRecording() }, enabled = current != null, modifier = Modifier.weight(1f)) {
-                            Icon(if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow, null)
-                            Spacer(Modifier.size(6.dp)); Text(if (isPreviewing) "Stop" else "Play")
+
+            // 2 — update dataset package
+            item(key = "update_package") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { refreshDatasetPackage() }, modifier = Modifier.testTag("update_package")) { Text("Update dataset package") }
+                }
+            }
+
+            // 3 — level selector
+            item(key = "level") {
+                Column {
+                    Box {
+                        OutlinedButton(onClick = { levelMenu = true }, modifier = Modifier.testTag("level_selector")) { Text(selectedLevel.title) }
+                        DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
+                            PhraseLevel.entries.forEach { level ->
+                                DropdownMenuItem(text = { Text(level.title) }, onClick = { selectLevel(level); levelMenu = false })
+                            }
                         }
                     }
-                    if (recording) {
-                        Spacer(Modifier.height(8.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()); Text("အသံသွင်းနေသည် ${elapsedMs / 1000}s", color = Color(0xFFFFB86B))
+                    Text(selectedLevel.description, color = Color(0xFFB8C0D5), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("သိမ်းပြီး: $savedCount", color = Color(0xFF64E5FF), modifier = Modifier.weight(1f))
+                        Text("စာကြောင်း ${if (phrases.isEmpty()) 0 else selectedPhrase + 1}/${phrases.size}", color = Color(0xFFB8C0D5))
                     }
-                    current?.let { clip ->
-                        Spacer(Modifier.height(12.dp))
-                        val peaks = remember(clip.pcm) { waveformPeaks(clip.pcm) }
-                        Text("Audio trim — Start ${formatDurationMs(trimStart)}   End ${formatDurationMs(trimEnd)}   Total ${formatDurationMs(clip.durationMs.toFloat())}", color = Color(0xFFB8C0D5), fontSize = 12.sp)
-                        Canvas(
-                            modifier = Modifier.fillMaxWidth().height(112.dp).pointerInput(clip.pcm) {
-                                var handle = 0
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
-                                        val startX = trimStart / duration * size.width
-                                        val endX = trimEnd / duration * size.width
-                                        handle = if (kotlin.math.abs(offset.x - startX) <= kotlin.math.abs(offset.x - endX)) 1 else 2
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
-                                        val delta = dragAmount.x / size.width * duration
-                                        if (handle == 1) trimStart = (trimStart + delta).coerceIn(0f, trimEnd - 20f)
-                                        if (handle == 2) trimEnd = (trimEnd + delta).coerceIn(trimStart + 20f, duration)
+                }
+            }
+
+            // 4 — current phrase + Record / Play-Stop   (RECORD_CARD_INDEX)
+            item(key = "record_card") {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(currentPhrase ?: "စာကြောင်းမရှိပါ", fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    if (recording) stopRecording()
+                                    else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRecording()
+                                    else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                modifier = Modifier.weight(1f).testTag("record_button")
+                            ) {
+                                Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, null)
+                                Spacer(Modifier.size(6.dp)); Text(if (recording) "Stop" else "Record")
+                            }
+                            OutlinedButton(
+                                onClick = { if (isPreviewing) stopPreview() else previewRecording() },
+                                enabled = canPlay,
+                                modifier = Modifier.weight(1f).testTag("play_button")
+                            ) {
+                                Icon(if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow, null)
+                                Spacer(Modifier.size(6.dp)); Text(if (isPreviewing) "Stop" else "Play")
+                            }
+                        }
+                        if (recording) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text("အသံသွင်းနေသည် ${elapsedMs / 1000}s", color = Color(0xFFFFB86B))
+                        }
+                    }
+                }
+            }
+
+            // 5 — waveform trim editor (Canvas is draggable; nothing is layered on top of it)
+            item(key = "waveform") {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        val clip = current
+                        if (clip == null) {
+                            Text("Audio trim", fontWeight = FontWeight.Bold)
+                            Text("အသံသွင်းပြီးနောက် waveform ပေါ်မှာ Start/End handle များကို ဆွဲ၍ ဖြတ်နိုင်ပါမည်။", color = Color(0xFFB8C0D5), fontSize = 12.sp)
+                        } else {
+                            val peaks = remember(clip.pcm) { waveformPeaks(clip.pcm) }
+                            Text("Audio trim — Start ${formatDurationMs(trimStart)}   End ${formatDurationMs(trimEnd)}   Total ${formatDurationMs(clip.durationMs.toFloat())}", color = Color(0xFFB8C0D5), fontSize = 12.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(112.dp)
+                                    .testTag("waveform_canvas")
+                                    .pointerInput(clip.pcm) {
+                                        var handle = 0
+                                        detectDragGestures(
+                                            onDragStart = { offset ->
+                                                val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                                                val startX = trimStart / duration * size.width
+                                                val endX = trimEnd / duration * size.width
+                                                handle = if (kotlin.math.abs(offset.x - startX) <= kotlin.math.abs(offset.x - endX)) 1 else 2
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                                                val delta = dragAmount.x / size.width * duration
+                                                if (handle == 1) trimStart = (trimStart + delta).coerceIn(0f, (trimEnd - 20f).coerceAtLeast(0f))
+                                                if (handle == 2) trimEnd = (trimEnd + delta).coerceIn((trimStart + 20f).coerceAtMost(duration), duration)
+                                            }
+                                        )
                                     }
-                                )
+                            ) {
+                                val center = size.height / 2f
+                                val barWidth = size.width / peaks.size
+                                peaks.forEachIndexed { index, peak ->
+                                    val x = index * barWidth + barWidth / 2f
+                                    drawLine(Color(0xFF6073A5), Offset(x, center - peak * center * 0.82f), Offset(x, center + peak * center * 0.82f), strokeWidth = (barWidth * 0.55f).coerceAtLeast(2f), cap = StrokeCap.Round)
+                                }
+                                val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                                val startX = trimStart / duration * size.width
+                                val endX = trimEnd / duration * size.width
+                                val knob = 9.dp.toPx()
+                                drawLine(Color(0xFF64E5FF), Offset(startX, 0f), Offset(startX, size.height), strokeWidth = 4f)
+                                drawLine(Color(0xFFFFB86B), Offset(endX, 0f), Offset(endX, size.height), strokeWidth = 4f)
+                                drawCircle(Color(0xFF64E5FF), knob, Offset(startX, knob))
+                                drawCircle(Color(0xFFFFB86B), knob, Offset(endX, size.height - knob))
                             }
-                        ) {
-                            val center = size.height / 2f
-                            val barWidth = size.width / peaks.size
-                            peaks.forEachIndexed { index, peak ->
-                                val x = index * barWidth + barWidth / 2f
-                                drawLine(Color(0xFF6073A5), androidx.compose.ui.geometry.Offset(x, center - peak * center * 0.82f), androidx.compose.ui.geometry.Offset(x, center + peak * center * 0.82f), strokeWidth = (barWidth * 0.55f).coerceAtLeast(2f), cap = StrokeCap.Round)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Start ${formatDurationMs(trimStart)}", color = Color(0xFF64E5FF), fontSize = 11.sp)
+                                Text("End ${formatDurationMs(trimEnd)}", color = Color(0xFFFFB86B), fontSize = 11.sp)
                             }
-                            val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
-                            val startX = trimStart / duration * size.width
-                            val endX = trimEnd / duration * size.width
-                            drawLine(Color(0xFF64E5FF), androidx.compose.ui.geometry.Offset(startX, 0f), androidx.compose.ui.geometry.Offset(startX, size.height), strokeWidth = 4f)
-                            drawLine(Color(0xFFFFB86B), androidx.compose.ui.geometry.Offset(endX, 0f), androidx.compose.ui.geometry.Offset(endX, size.height), strokeWidth = 4f)
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Start ${formatDurationMs(trimStart)}", color = Color(0xFF64E5FF), fontSize = 11.sp)
-                            Text("End ${formatDurationMs(trimEnd)}", color = Color(0xFFFFB86B), fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { savePair() }, enabled = canSave, modifier = Modifier.fillMaxWidth().testTag("save_button")) {
+                            Icon(Icons.Default.Save, null); Spacer(Modifier.size(6.dp)); Text("Save WAV + TXT")
                         }
-                        Button(onClick = { savePair() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Save, null); Spacer(Modifier.size(6.dp)); Text("Save WAV + TXT") }
+                        message?.let { Text(it, color = Color(0xFF9FE6B8), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(customPhrase, { customPhrase = it }, label = { Text("Custom phrase ထည့်ရန်") }, modifier = Modifier.fillMaxWidth(), singleLine = false)
-            TextButton(onClick = { if (customPhrase.isNotBlank()) { phrases = phrases + customPhrase.trim(); customPhrase = "" } }) { Text("စာကြောင်းထည့်မည်") }
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202738)), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("Phrase library Import", fontWeight = FontWeight.Bold)
-                    Text("CSV/JSON ကို Category, Subcategory, Level အလိုက် import လုပ်ပါ။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(importCategory, { importCategory = it }, label = { Text("Category filter") }, modifier = Modifier.weight(1f), singleLine = true)
-                        OutlinedTextField(importSubcategory, { importSubcategory = it }, label = { Text("Subcategory filter") }, modifier = Modifier.weight(1f), singleLine = true)
-                    }
-                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/csv")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Import CSV / JSON (Add mode)")
+
+            // 6 — custom phrase
+            item(key = "custom_phrase") {
+                Column {
+                    OutlinedTextField(
+                        customPhrase, { customPhrase = it }, label = { Text("Custom phrase ထည့်ရန်") },
+                        modifier = Modifier.fillMaxWidth().testTag("custom_phrase").bringIntoViewOnFocus(), singleLine = false
+                    )
+                    TextButton(onClick = { if (customPhrase.isNotBlank()) { phrases = phrases + customPhrase.trim(); customPhrase = "" } }) { Text("စာကြောင်းထည့်မည်") }
+                }
+            }
+
+            // 7 — import (category / subcategory filters + import button)
+            item(key = "import_card") {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202738)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Phrase library Import", fontWeight = FontWeight.Bold)
+                        Text("CSV/JSON ကို Category, Subcategory, Level အလိုက် import လုပ်ပါ။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                importCategory, { importCategory = it }, label = { Text("Category filter") },
+                                modifier = Modifier.weight(1f).testTag("category_filter").bringIntoViewOnFocus(), singleLine = true
+                            )
+                            OutlinedTextField(
+                                importSubcategory, { importSubcategory = it }, label = { Text("Subcategory filter") },
+                                modifier = Modifier.weight(1f).testTag("subcategory_filter").bringIntoViewOnFocus(), singleLine = true
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/csv")) },
+                            enabled = true,
+                            modifier = Modifier.fillMaxWidth().testTag("import_button")
+                        ) { Text("Import CSV / JSON (Add mode)") }
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("AI Burmese phrase generator", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton(onClick = { showAiSettings = !showAiSettings }) { Text(if (showAiSettings) "ပိတ်မည်" else "Settings") }
+
+            // 8 — AI settings header + collapsible settings
+            item(key = "ai_header") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("AI Burmese phrase generator", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showAiSettings = !showAiSettings }, modifier = Modifier.testTag("ai_settings_toggle")) {
+                        Text(if (showAiSettings) "ပိတ်မည်" else "Settings")
+                    }
+                }
             }
             if (showAiSettings) {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("OpenAI-compatible API သုံးပါ။ API key ကို ဒီဖုန်းထဲမှာသာ သိမ်းပါမည်။", fontSize = 12.sp, color = Color(0xFFB8C0D5))
-                        OutlinedTextField(aiEndpoint, { aiEndpoint = it }, label = { Text("API URL (base သို့ chat/completions)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        OutlinedTextField(aiApiKey, { aiApiKey = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        OutlinedTextField(aiModel, { aiModel = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(generationCountText, { generationCountText = it.filter(Char::isDigit).take(3) }, label = { Text("အရေအတွက် (1–100)") }, modifier = Modifier.weight(1f), singleLine = true)
-                            Button(onClick = {
-                                aiPrefs.edit().putString("endpoint", aiEndpoint.trim()).putString("api_key", aiApiKey.trim()).putString("model", aiModel.trim()).apply()
-                                message = "AI settings ကို ဖုန်းထဲမှာ သိမ်းပြီးပါပြီ။"
-                            }, modifier = Modifier.align(Alignment.CenterVertically)) { Text("Save") }
-                        }
-                        Button(onClick = { generateAiPhrases() }, enabled = !aiBusy, modifier = Modifier.fillMaxWidth()) {
-                            if (aiBusy) LinearProgressIndicator(Modifier.weight(1f)) else Text("${selectedLevel.title} — Generate with AI")
+                item(key = "ai_settings") {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("OpenAI-compatible API သုံးပါ။ API key ကို ဒီဖုန်းထဲမှာသာ သိမ်းပါမည်။", fontSize = 12.sp, color = Color(0xFFB8C0D5))
+                            OutlinedTextField(aiEndpoint, { aiEndpoint = it }, label = { Text("API URL (base သို့ chat/completions)") }, modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(), singleLine = true)
+                            OutlinedTextField(aiApiKey, { aiApiKey = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(), singleLine = true)
+                            OutlinedTextField(aiModel, { aiModel = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus(), singleLine = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(generationCountText, { generationCountText = it.filter(Char::isDigit).take(3) }, label = { Text("အရေအတွက် (1–100)") }, modifier = Modifier.weight(1f).bringIntoViewOnFocus(), singleLine = true)
+                                Button(onClick = {
+                                    aiPrefs.edit().putString("endpoint", aiEndpoint.trim()).putString("api_key", aiApiKey.trim()).putString("model", aiModel.trim()).apply()
+                                    message = "AI settings ကို ဖုန်းထဲမှာ သိမ်းပြီးပါပြီ။"
+                                }, modifier = Modifier.align(Alignment.CenterVertically)) { Text("Save") }
+                            }
                         }
                     }
                 }
             }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                itemsIndexed(phrases) { index, phrase ->
-                    TextButton(onClick = { selectedPhrase = index; current = null; trimStart = 0f; trimEnd = 0f }, modifier = Modifier.fillMaxWidth()) {
-                        Text("${index + 1}. $phrase", color = if (index == selectedPhrase) Color(0xFF64E5FF) else Color.White, modifier = Modifier.fillMaxWidth())
-                    }
+            // Generate is always reachable (it opens the settings panel itself if the key/model is missing).
+            item(key = "ai_generate") {
+                Button(onClick = { generateAiPhrases() }, enabled = !aiBusy, modifier = Modifier.fillMaxWidth().testTag("generate_button")) {
+                    if (aiBusy) LinearProgressIndicator(Modifier.weight(1f)) else Text("${selectedLevel.title} — Generate with AI")
                 }
             }
-            message?.let { Text(it, color = Color(0xFF9FE6B8), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+
+            // 9 — phrase list: items of the SAME root LazyColumn
+            item(key = "phrase_list_header") {
+                Text("Phrase list (${phrases.size})", fontWeight = FontWeight.Bold)
+            }
+            itemsIndexed(phrases) { index, phrase ->
+                TextButton(
+                    onClick = {
+                        selectedPhrase = index; current = null; trimStart = 0f; trimEnd = 0f
+                        scope.launch { listState.animateScrollToItem(RECORD_CARD_INDEX) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("${index + 1}. $phrase", color = if (index == selectedPhrase) Color(0xFF64E5FF) else Color.White, modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
     }
 }
