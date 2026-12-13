@@ -709,6 +709,28 @@ internal fun VoiceRecorderScreen() {
         }
     }
 
+    val audioFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("အသံဖိုင်ကို မဖတ်နိုင်ပါ")
+                val pcm = WavFile.pcmFromWav(raw)
+                withContext(Dispatchers.Main) {
+                    runCatching { player?.stop() }
+                    runCatching { player?.release() }
+                    player = null
+                    isPreviewing = false
+                    current = CurrentRecording(pcm, WavFile.durationMs(pcm))
+                    trimStart = 0f
+                    trimEnd = WavFile.durationMs(pcm).toFloat()
+                    message = "အသံဖိုင်ကို ထည့်ပြီးပါပြီ။ Trim လုပ်ပြီး WAV + TXT သိမ်းနိုင်ပါပြီ။"
+                }
+            } catch (error: Throwable) {
+                withContext(Dispatchers.Main) { message = error.message ?: "အသံဖိုင် import မအောင်မြင်ပါ။ WAV ဖိုင်ကို ရွေးပါ။" }
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else message = "Microphone permission မရသေးပါ။"
     }
@@ -840,6 +862,12 @@ internal fun VoiceRecorderScreen() {
                                 Icon(if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow, null)
                                 Spacer(Modifier.size(6.dp)); Text(if (isPreviewing) "Stop" else "Play")
                             }
+                        }
+                        OutlinedButton(
+                            onClick = { audioFileLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*")) },
+                            modifier = Modifier.fillMaxWidth().testTag("audio_file_button")
+                        ) {
+                            Text("ဖုန်းထဲက WAV အသံဖိုင်ရွေးထည့်မည်")
                         }
                         if (recording) {
                             Spacer(Modifier.height(8.dp))
