@@ -282,6 +282,87 @@ private fun VoiceRecorderTheme(content: @Composable () -> Unit) {
 
 private data class CurrentRecording(val pcm: ByteArray, val durationMs: Long)
 
+private data class ImportedPhrase(
+    val category: String,
+    val subcategory: String,
+    val level: PhraseLevel,
+    val text: String
+)
+
+private fun parseImportedPhrases(raw: String): List<ImportedPhrase> {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return emptyList()
+    if (trimmed.startsWith("[")) {
+        val array = JSONArray(trimmed)
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val text = item.optString("text").trim()
+            val level = parsePhraseLevel(item.optString("level"))
+            text.takeIf { it.isNotBlank() && level != null }?.let {
+                ImportedPhrase(item.optString("category", "အထွေထွေ").trim().ifBlank { "အထွေထွေ" }, item.optString("subcategory", "အထွေထွေ").trim().ifBlank { "အထွေထွေ" }, level!!, it)
+            }
+        }
+    }
+    val lines = trimmed.lines().filter { it.isNotBlank() }
+    if (lines.isEmpty()) return emptyList()
+    val header = lines.first().split(',').map { it.trim().lowercase() }
+    val hasHeader = header.any { it == "category" } && header.any { it == "text" }
+    val rows = if (hasHeader) lines.drop(1) else lines
+    fun column(row: String, name: String, fallback: Int): String = row.split(',').getOrNull(if (hasHeader) header.indexOf(name).takeIf { it >= 0 } ?: fallback else fallback).orEmpty().trim().removeSurrounding("\"")
+    return rows.mapNotNull { row ->
+        val category = column(row, "category", 0).ifBlank { "အထွေထွေ" }
+        val subcategory = column(row, "subcategory", 1).ifBlank { "အထွေထွေ" }
+        val level = parsePhraseLevel(column(row, "level", 2)) ?: PhraseLevel.LEVEL_1
+        val text = column(row, "text", 3)
+        text.takeIf { it.isNotBlank() }?.let { ImportedPhrase(category, subcategory, level, it) }
+    }
+}
+
+private fun parsePhraseLevel(value: String): PhraseLevel? = when (value.trim().uppercase().replace(" ", "_")) {
+    "LEVEL_1", "1" -> PhraseLevel.LEVEL_1
+    "LEVEL_2", "2" -> PhraseLevel.LEVEL_2
+    "LEVEL_3", "3" -> PhraseLevel.LEVEL_3
+    else -> null
+}
+
+private fun loadImportedPhrases(prefs: android.content.SharedPreferences): List<ImportedPhrase> = runCatching {
+    val array = JSONArray(prefs.getString("imported_phrases", "[]"))
+    (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        val level = parsePhraseLevel(item.optString("level")) ?: return@mapNotNull null
+        ImportedPhrase(item.optString("category"), item.optString("subcategory"), level, item.optString("text"))
+    }
+}.getOrDefault(emptyList())
+
+private fun importedPhrasesJson(records: List<ImportedPhrase>): String = JSONArray().apply {
+    records.forEach { record ->
+        put(JSONObject().apply {
+            put("category", record.category)
+            put("subcategory", record.subcategory)
+            put("level", record.level.name)
+            put("text", record.text)
+        })
+    }
+}.toString()
+
+private fun saveImportedPhrases(prefs: android.content.SharedPreferences, records: List<ImportedPhrase>) {
+    prefs.edit().putString("imported_phrases", importedPhrasesJson(records)).apply()
+}
+
+private fun backupImportedPhrases(context: Context, records: List<ImportedPhrase>) {
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "phrase-library-backup-${System.currentTimeMillis()}.json")
+        put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "Documents/VoiceRecorder")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values) ?: return
+    runCatching {
+        context.contentResolver.openOutputStream(uri)?.use { it.write(importedPhrasesJson(records).toByteArray(Charsets.UTF_8)) }
+        context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    }.onFailure { context.contentResolver.delete(uri, null, null) }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceRecorderScreen() {
@@ -302,6 +383,9 @@ private fun VoiceRecorderScreen() {
     var customPhrase by remember { mutableStateOf("") }
     var phrases by remember { mutableStateOf(PhraseCatalog.byLevel.getValue(PhraseLevel.LEVEL_1)) }
     var generatedByLevel by remember { mutableStateOf(PhraseLevel.entries.associateWith { emptyList<String>() }) }
+    var importedPhrases by remember { mutableStateOf(loadImportedPhrases(aiPrefs)) }
+    var importCategory by remember { mutableStateOf("") }
+    var importSubcategory by remember { mutableStateOf("") }
     var recording by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var current by remember { mutableStateOf<CurrentRecording?>(null) }
@@ -315,7 +399,8 @@ private fun VoiceRecorderScreen() {
 
     fun selectLevel(level: PhraseLevel) {
         selectedLevel = level
-        phrases = (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty()).distinct()
+        val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
+        phrases = (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported).distinct()
         selectedPhrase = 0
         current = null
         trimStart = 0f
@@ -482,12 +567,40 @@ private fun VoiceRecorderScreen() {
         }
     }
 
+    fun applyImportedPhrases(records: List<ImportedPhrase>) {
+        val merged = (importedPhrases + records).distinctBy { "${it.category}|${it.subcategory}|${it.level.name}|${it.text}" }
+        importedPhrases = merged
+        saveImportedPhrases(aiPrefs, merged)
+        backupImportedPhrases(context, merged)
+        val imported = merged.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
+        phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty() + imported).distinct()
+        message = "အမျိုးအစားခွဲထားသော စကားစု ${records.size} ခု import လုပ်ပြီးပါပြီ။"
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val records = parseImportedPhrases(text)
+                withContext(Dispatchers.Main) {
+                    if (records.isEmpty()) message = "Import ဖိုင်ထဲမှာ မှန်ကန်သော data မတွေ့ပါ။" else applyImportedPhrases(records)
+                }
+            } catch (error: Throwable) {
+                withContext(Dispatchers.Main) { message = error.message ?: "Phrase import မအောင်မြင်ပါ။" }
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else message = "Microphone permission မရသေးပါ။"
     }
 
     DisposableEffect(Unit) { onDispose { stopRecording(); recorderJob?.cancel(); player?.release() } }
-    LaunchedEffect(selectedLevel) { phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty()).distinct() }
+    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory) {
+        val imported = importedPhrases.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
+        phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty() + imported).distinct()
+    }
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -543,6 +656,19 @@ private fun VoiceRecorderScreen() {
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(customPhrase, { customPhrase = it }, label = { Text("Custom phrase ထည့်ရန်") }, modifier = Modifier.fillMaxWidth(), singleLine = false)
             TextButton(onClick = { if (customPhrase.isNotBlank()) { phrases = phrases + customPhrase.trim(); customPhrase = "" } }) { Text("စာကြောင်းထည့်မည်") }
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202738)), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Phrase library Import", fontWeight = FontWeight.Bold)
+                    Text("CSV/JSON ကို Category, Subcategory, Level အလိုက် import လုပ်ပါ။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(importCategory, { importCategory = it }, label = { Text("Category filter") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(importSubcategory, { importSubcategory = it }, label = { Text("Subcategory filter") }, modifier = Modifier.weight(1f), singleLine = true)
+                    }
+                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/csv")) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Import CSV / JSON (Add mode)")
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("AI Burmese phrase generator", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 TextButton(onClick = { showAiSettings = !showAiSettings }) { Text(if (showAiSettings) "ပိတ်မည်" else "Settings") }
