@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -65,12 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -282,6 +286,28 @@ private fun VoiceRecorderTheme(content: @Composable () -> Unit) {
 
 private data class CurrentRecording(val pcm: ByteArray, val durationMs: Long)
 
+private fun formatDurationMs(value: Float): String {
+    val totalSeconds = (value / 1000f).toInt().coerceAtLeast(0)
+    return "%02d:%02d.%03d".format(totalSeconds / 60, totalSeconds % 60, value.toInt().coerceAtLeast(0) % 1000)
+}
+
+private fun waveformPeaks(pcm: ByteArray, bars: Int = 96): List<Float> {
+    if (pcm.isEmpty()) return List(bars) { 0.08f }
+    val bytesPerBar = (pcm.size / bars).coerceAtLeast(2)
+    return List(bars) { index ->
+        val start = (index * bytesPerBar).coerceAtMost(pcm.size - 2)
+        val end = (start + bytesPerBar).coerceAtMost(pcm.size - 1)
+        var peak = 0
+        var position = start - (start % 2)
+        while (position + 1 < end) {
+            val sample = kotlin.math.abs((pcm[position].toInt() and 0xff) or (pcm[position + 1].toInt() shl 8))
+            peak = maxOf(peak, sample)
+            position += 2
+        }
+        (peak / 32768f).coerceIn(0.05f, 1f)
+    }
+}
+
 private data class ImportedPhrase(
     val category: String,
     val subcategory: String,
@@ -396,6 +422,7 @@ private fun VoiceRecorderScreen() {
     var recorderJob by remember { mutableStateOf<Job?>(null) }
     var audioRecord by remember { mutableStateOf<AudioRecord?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPreviewing by remember { mutableStateOf(false) }
 
     fun selectLevel(level: PhraseLevel) {
         selectedLevel = level
@@ -468,10 +495,18 @@ private fun VoiceRecorderScreen() {
         player?.release()
         player = MediaPlayer().apply {
             setDataSource(file.absolutePath)
-            setOnCompletionListener { release() }
+            setOnCompletionListener { it.release(); player = null; isPreviewing = false }
             prepare()
             start()
         }
+        isPreviewing = true
+    }
+
+    fun stopPreview() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        isPreviewing = false
     }
 
     fun savePair() {
@@ -483,14 +518,15 @@ private fun VoiceRecorderScreen() {
         if (trimmed.isEmpty()) { message = "Trim အပိုင်း မမှန်ပါ။"; return }
         scope.launch(Dispatchers.IO) {
             val directory = "Documents/VoiceRecorder/$name"
+            val nextNumber = (readDatasetFiles(context, directory).mapNotNull { it.name.substringBeforeLast('.').toIntOrNull() }.maxOrNull() ?: 0) + 1
             val wavValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "%04d.wav".format(selectedPhrase + 1))
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "%04d.wav".format(nextNumber))
                 put(MediaStore.MediaColumns.MIME_TYPE, "audio/wav")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val txtValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "%04d.txt".format(selectedPhrase + 1))
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "%04d.txt".format(nextNumber))
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -512,7 +548,7 @@ private fun VoiceRecorderScreen() {
                 val pairCount = exportDatasetFiles(context, name, id)
                 withContext(Dispatchers.Main) {
                     savedCount = pairCount
-                    message = "${"%04d".format(selectedPhrase + 1)}.wav + .txt သိမ်းပြီး manifest.json, metadata.csv, $name-dataset.zip ကို update လုပ်ပြီးပါပြီ။"
+                    message = "${"%04d".format(nextNumber)}.wav + .txt သိမ်းပြီး manifest.json, metadata.csv, $name-dataset.zip ကို update လုပ်ပြီးပါပြီ။"
                 }
             } catch (error: Throwable) {
                 resolver.delete(wavUri, null, null); resolver.delete(txtUri, null, null)
@@ -635,8 +671,9 @@ private fun VoiceRecorderScreen() {
                             Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, null)
                             Spacer(Modifier.size(6.dp)); Text(if (recording) "Stop" else "Record")
                         }
-                        OutlinedButton(onClick = { previewRecording() }, enabled = current != null, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.size(6.dp)); Text("Preview")
+                        OutlinedButton(onClick = { if (isPreviewing) stopPreview() else previewRecording() }, enabled = current != null, modifier = Modifier.weight(1f)) {
+                            Icon(if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow, null)
+                            Spacer(Modifier.size(6.dp)); Text(if (isPreviewing) "Stop" else "Play")
                         }
                     }
                     if (recording) {
@@ -644,11 +681,44 @@ private fun VoiceRecorderScreen() {
                     }
                     current?.let { clip ->
                         Spacer(Modifier.height(12.dp))
-                        Text("Trim: ${trimStart.toLong()} ms – ${trimEnd.toLong()} ms", color = Color(0xFFB8C0D5), fontSize = 12.sp)
-                        Text("Start", color = Color(0xFFB8C0D5), fontSize = 11.sp)
-                        Slider(value = trimStart, onValueChange = { trimStart = it.coerceAtMost(trimEnd - 20f) }, valueRange = 0f..clip.durationMs.toFloat())
-                        Text("End", color = Color(0xFFB8C0D5), fontSize = 11.sp)
-                        Slider(value = trimEnd, onValueChange = { trimEnd = it.coerceAtLeast(trimStart + 20f) }, valueRange = 0f..clip.durationMs.toFloat())
+                        val peaks = remember(clip.pcm) { waveformPeaks(clip.pcm) }
+                        Text("Audio trim — Start ${formatDurationMs(trimStart)}   End ${formatDurationMs(trimEnd)}   Total ${formatDurationMs(clip.durationMs.toFloat())}", color = Color(0xFFB8C0D5), fontSize = 12.sp)
+                        Canvas(
+                            modifier = Modifier.fillMaxWidth().height(112.dp).pointerInput(clip.pcm) {
+                                var handle = 0
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                                        val startX = trimStart / duration * size.width
+                                        val endX = trimEnd / duration * size.width
+                                        handle = if (kotlin.math.abs(offset.x - startX) <= kotlin.math.abs(offset.x - endX)) 1 else 2
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                                        val delta = dragAmount.x / size.width * duration
+                                        if (handle == 1) trimStart = (trimStart + delta).coerceIn(0f, trimEnd - 20f)
+                                        if (handle == 2) trimEnd = (trimEnd + delta).coerceIn(trimStart + 20f, duration)
+                                    }
+                                )
+                            }
+                        ) {
+                            val center = size.height / 2f
+                            val barWidth = size.width / peaks.size
+                            peaks.forEachIndexed { index, peak ->
+                                val x = index * barWidth + barWidth / 2f
+                                drawLine(Color(0xFF6073A5), androidx.compose.ui.geometry.Offset(x, center - peak * center * 0.82f), androidx.compose.ui.geometry.Offset(x, center + peak * center * 0.82f), strokeWidth = (barWidth * 0.55f).coerceAtLeast(2f), cap = StrokeCap.Round)
+                            }
+                            val duration = clip.durationMs.toFloat().coerceAtLeast(1f)
+                            val startX = trimStart / duration * size.width
+                            val endX = trimEnd / duration * size.width
+                            drawLine(Color(0xFF64E5FF), androidx.compose.ui.geometry.Offset(startX, 0f), androidx.compose.ui.geometry.Offset(startX, size.height), strokeWidth = 4f)
+                            drawLine(Color(0xFFFFB86B), androidx.compose.ui.geometry.Offset(endX, 0f), androidx.compose.ui.geometry.Offset(endX, size.height), strokeWidth = 4f)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Start ${formatDurationMs(trimStart)}", color = Color(0xFF64E5FF), fontSize = 11.sp)
+                            Text("End ${formatDurationMs(trimEnd)}", color = Color(0xFFFFB86B), fontSize = 11.sp)
+                        }
                         Button(onClick = { savePair() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Save, null); Spacer(Modifier.size(6.dp)); Text("Save WAV + TXT") }
                     }
                 }
