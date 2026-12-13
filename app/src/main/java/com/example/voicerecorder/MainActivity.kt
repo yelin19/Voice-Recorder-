@@ -8,10 +8,9 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -79,7 +78,112 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.json.JSONObject
+
+private data class DatasetFile(val name: String, val uri: Uri, val mimeType: String)
+
+private suspend fun readDatasetFiles(context: Context, relativePath: String): List<DatasetFile> = withContext(Dispatchers.IO) {
+    val collection = MediaStore.Files.getContentUri("external")
+    val files = mutableListOf<DatasetFile>()
+    context.contentResolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+        arrayOf("$relativePath/"),
+        MediaStore.MediaColumns.DISPLAY_NAME
+    )?.use { cursor ->
+        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+        val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+        val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+        while (cursor.moveToNext()) {
+            val name = cursor.getString(nameColumn) ?: continue
+            if (name.endsWith(".wav") || name.endsWith(".txt") || name == "manifest.json" || name == "metadata.csv") {
+                files += DatasetFile(name, Uri.withAppendedPath(collection, cursor.getLong(idColumn).toString()), cursor.getString(mimeColumn) ?: "")
+            }
+        }
+    }
+    files
+}
+
+private fun csvCell(value: String): String = "\"${value.replace("\"", "\"\"").replace("\n", " ").replace("\r", " ")}\""
+
+private suspend fun writeDatasetFile(context: Context, relativePath: String, name: String, mimeType: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+    val collection = MediaStore.Files.getContentUri("external")
+    context.contentResolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+        arrayOf("$relativePath/", name),
+        null
+    )?.use { cursor ->
+        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+        while (cursor.moveToNext()) context.contentResolver.delete(Uri.withAppendedPath(collection, cursor.getLong(idColumn).toString()), null, null)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = context.contentResolver.insert(collection, values) ?: error("$name ကို မသိမ်းနိုင်ပါ")
+    try {
+        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("$name ကို မရေးနိုင်ပါ")
+        context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    } catch (error: Throwable) {
+        context.contentResolver.delete(uri, null, null)
+        throw error
+    }
+}
+
+private suspend fun exportDatasetFiles(context: Context, voiceName: String, voiceId: String): Int = withContext(Dispatchers.IO) {
+    val safeName = voiceName.ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val relativePath = "Documents/VoiceRecorder/$safeName"
+    val files = readDatasetFiles(context, relativePath)
+    val pairs = files.map { it.name.removeSuffix(".wav").removeSuffix(".txt") }.toSet().filter { stem ->
+        files.any { it.name == "$stem.wav" } && files.any { it.name == "$stem.txt" }
+    }.sorted()
+    val rows = pairs.mapNotNull { stem ->
+        val textFile = files.firstOrNull { it.name == "$stem.txt" } ?: return@mapNotNull null
+        val text = context.contentResolver.openInputStream(textFile.uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+        "$stem.wav,$stem.txt,${csvCell(text)}"
+    }
+    val metadata = buildString {
+        appendLine("wav_file,txt_file,text")
+        rows.forEach { appendLine(it) }
+    }.toByteArray(Charsets.UTF_8)
+    val manifest = JSONObject().apply {
+        put("schema_version", 1)
+        put("voice_name", safeName)
+        put("voice_id", voiceId.ifBlank { safeName })
+        put("language", "my")
+        put("sample_rate", WavFile.SAMPLE_RATE)
+        put("channels", WavFile.CHANNELS)
+        put("bits_per_sample", WavFile.BITS_PER_SAMPLE)
+        put("format", "pcm_s16le_wav")
+        put("pair_count", pairs.size)
+        put("dataset_path", relativePath)
+    }.toString(2).toByteArray(Charsets.UTF_8)
+    writeDatasetFile(context, relativePath, "manifest.json", "application/json", manifest)
+    writeDatasetFile(context, relativePath, "metadata.csv", "text/csv", metadata)
+
+    val refreshedFiles = readDatasetFiles(context, relativePath)
+    val zipBytes = ByteArrayOutputStream().use { output ->
+        ZipOutputStream(output).use { zip ->
+            refreshedFiles.filter { it.name.endsWith(".wav") || it.name.endsWith(".txt") || it.name == "manifest.json" || it.name == "metadata.csv" }
+                .sortedBy { it.name }
+                .forEach { file ->
+                    zip.putNextEntry(ZipEntry(file.name))
+                    context.contentResolver.openInputStream(file.uri)?.use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+        }
+        output.toByteArray()
+    }
+    writeDatasetFile(context, relativePath, "$safeName-dataset.zip", "application/zip", zipBytes)
+    pairs.size
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -231,19 +335,33 @@ private fun VoiceRecorderScreen() {
                 withContext(Dispatchers.Main) { message = "ဖိုင်သိမ်း၍မရပါ။" }
                 return@launch
             }
-            runCatching {
-                resolver.openOutputStream(wavUri)?.use { it.write(WavFile.fromPcm(trimmed)) }
-                resolver.openOutputStream(txtUri)?.use { it.write(phrase.toByteArray(Charsets.UTF_8)) }
+            try {
+                resolver.openOutputStream(wavUri)?.use { it.write(WavFile.fromPcm(trimmed)) } ?: error("WAV ကို မရေးနိုင်ပါ")
+                resolver.openOutputStream(txtUri)?.use { it.write(phrase.toByteArray(Charsets.UTF_8)) } ?: error("TXT ကို မရေးနိုင်ပါ")
                 resolver.update(wavUri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
                 resolver.update(txtUri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            }.onSuccess {
+                val pairCount = exportDatasetFiles(context, name, id)
                 withContext(Dispatchers.Main) {
-                    savedCount++
-                    message = "${"%04d".format(selectedPhrase)}.wav နဲ့ .txt ကို Documents/VoiceRecorder/$name ထဲသိမ်းပြီးပါပြီ။"
+                    savedCount = pairCount
+                    message = "${"%04d".format(selectedPhrase + 1)}.wav + .txt သိမ်းပြီး manifest.json, metadata.csv, $name-dataset.zip ကို update လုပ်ပြီးပါပြီ။"
                 }
-            }.onFailure { error ->
+            } catch (error: Throwable) {
                 resolver.delete(wavUri, null, null); resolver.delete(txtUri, null, null)
                 withContext(Dispatchers.Main) { message = error.message ?: "ဖိုင်သိမ်း၍မရပါ။" }
+            }
+        }
+    }
+
+    fun refreshDatasetPackage() {
+        val name = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val id = voiceId.trim().ifBlank { name }
+        scope.launch {
+            try {
+                val count = exportDatasetFiles(context, name, id)
+                savedCount = count
+                message = "Dataset package update ပြီးပါပြီ: $name-dataset.zip ($count pair(s))"
+            } catch (error: Throwable) {
+                message = error.message ?: "Dataset package update မအောင်မြင်ပါ။"
             }
         }
     }
@@ -264,6 +382,7 @@ private fun VoiceRecorderScreen() {
                 OutlinedTextField(voiceName, { voiceName = it }, label = { Text("Voice name") }, modifier = Modifier.weight(1f), singleLine = true)
                 OutlinedTextField(voiceId, { voiceId = it }, label = { Text("Voice ID") }, modifier = Modifier.weight(1f), singleLine = true)
             }
+            TextButton(onClick = { refreshDatasetPackage() }, modifier = Modifier.align(Alignment.End)) { Text("Update dataset package") }
             Spacer(Modifier.height(8.dp))
             Box {
                 OutlinedButton(onClick = { levelMenu = true }) { Text(selectedLevel.title) }
