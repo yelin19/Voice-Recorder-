@@ -44,6 +44,8 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
@@ -424,14 +426,36 @@ private fun Modifier.bringIntoViewOnFocus(): Modifier = composed {
 // Index of the "current phrase + Record/Play" card in the root LazyColumn (see VoiceRecorderScreen).
 private const val RECORD_CARD_INDEX = 4
 
+private data class VoiceProfile(val name: String, val id: String)
+
+private fun loadVoiceProfiles(prefs: android.content.SharedPreferences): List<VoiceProfile> = runCatching {
+    val array = JSONArray(prefs.getString("voice_profiles", "[]"))
+    (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        val name = item.optString("name").trim()
+        val id = item.optString("id").trim()
+        if (name.isBlank()) null else VoiceProfile(name, id.ifBlank { name })
+    }
+}.getOrDefault(emptyList())
+
+private fun saveVoiceProfiles(prefs: android.content.SharedPreferences, profiles: List<VoiceProfile>) {
+    val array = JSONArray().apply {
+        profiles.forEach { profile -> put(JSONObject().apply { put("name", profile.name); put("id", profile.id) }) }
+    }
+    prefs.edit().putString("voice_profiles", array.toString()).apply()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VoiceRecorderScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val aiPrefs = remember { context.getSharedPreferences("ai_phrase_generator", Context.MODE_PRIVATE) }
+    val voicePrefs = remember { context.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE) }
     var voiceName by remember { mutableStateOf("") }
     var voiceId by remember { mutableStateOf("") }
+    var voiceProfiles by remember { mutableStateOf(loadVoiceProfiles(voicePrefs)) }
+    var voiceMenu by remember { mutableStateOf(false) }
     var aiEndpoint by remember { mutableStateOf(aiPrefs.getString("endpoint", "https://api.openai.com/v1") ?: "https://api.openai.com/v1") }
     var aiApiKey by remember { mutableStateOf(aiPrefs.getString("api_key", "") ?: "") }
     var aiModel by remember { mutableStateOf(aiPrefs.getString("model", "gpt-4o-mini") ?: "gpt-4o-mini") }
@@ -467,6 +491,26 @@ internal fun VoiceRecorderScreen() {
         current = null
         trimStart = 0f
         trimEnd = 0f
+    }
+
+    fun selectPhrase(index: Int) {
+        if (index !in phrases.indices) return
+        selectedPhrase = index
+        current = null
+        trimStart = 0f
+        trimEnd = 0f
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        isPreviewing = false
+    }
+
+    fun rememberVoiceProfile() {
+        val name = voiceName.trim().ifBlank { return }
+        val id = voiceId.trim().ifBlank { name }
+        val updated = (voiceProfiles.filterNot { it.name.equals(name, true) } + VoiceProfile(name, id)).takeLast(30)
+        voiceProfiles = updated
+        saveVoiceProfiles(voicePrefs, updated)
     }
 
     fun stopRecording() {
@@ -582,6 +626,7 @@ internal fun VoiceRecorderScreen() {
                 resolver.update(txtUri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
                 val pairCount = exportDatasetFiles(context, name, id)
                 withContext(Dispatchers.Main) {
+                    rememberVoiceProfile()
                     savedCount = pairCount
                     message = "${"%04d".format(nextNumber)}.wav + .txt သိမ်းပြီး manifest.json, metadata.csv, $name-dataset.zip ကို update လုပ်ပြီးပါပြီ။"
                 }
@@ -595,6 +640,7 @@ internal fun VoiceRecorderScreen() {
     fun refreshDatasetPackage() {
         val name = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val id = voiceId.trim().ifBlank { name }
+        rememberVoiceProfile()
         scope.launch {
             try {
                 val count = exportDatasetFiles(context, name, id)
@@ -714,6 +760,24 @@ internal fun VoiceRecorderScreen() {
                         modifier = Modifier.weight(1f).testTag("voice_id").bringIntoViewOnFocus(), singleLine = true
                     )
                 }
+                if (voiceProfiles.isNotEmpty()) {
+                    Box {
+                        OutlinedButton(onClick = { voiceMenu = true }) { Text("Saved voices (${voiceProfiles.size})") }
+                        DropdownMenu(expanded = voiceMenu, onDismissRequest = { voiceMenu = false }) {
+                            voiceProfiles.forEach { profile ->
+                                DropdownMenuItem(
+                                    text = { Text("${profile.name}  ·  ${profile.id}") },
+                                    onClick = {
+                                        voiceName = profile.name
+                                        voiceId = profile.id
+                                        voiceMenu = false
+                                        message = "${profile.name} voice ကို ရွေးပြီးပါပြီ။"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // 2 — update dataset package
@@ -746,7 +810,15 @@ internal fun VoiceRecorderScreen() {
             item(key = "record_card") {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
-                        Text(currentPhrase ?: "စာကြောင်းမရှိပါ", fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            IconButton(onClick = { selectPhrase(selectedPhrase - 1) }, enabled = selectedPhrase > 0) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Previous phrase")
+                            }
+                            Text(currentPhrase ?: "စာကြောင်းမရှိပါ", fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { selectPhrase(selectedPhrase + 1) }, enabled = selectedPhrase < phrases.lastIndex) {
+                                Icon(Icons.Default.ArrowForward, contentDescription = "Next phrase")
+                            }
+                        }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
@@ -921,7 +993,7 @@ internal fun VoiceRecorderScreen() {
             itemsIndexed(phrases) { index, phrase ->
                 TextButton(
                     onClick = {
-                        selectedPhrase = index; current = null; trimStart = 0f; trimEnd = 0f
+                        selectPhrase(index)
                         scope.launch { listState.animateScrollToItem(RECORD_CARD_INDEX) }
                     },
                     modifier = Modifier.fillMaxWidth()
