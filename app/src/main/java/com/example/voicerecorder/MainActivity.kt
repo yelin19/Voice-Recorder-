@@ -131,6 +131,15 @@ private suspend fun readDatasetFiles(context: Context, relativePath: String): Li
     files
 }
 
+private suspend fun readRecordedPhraseTexts(context: Context, voiceName: String): Set<String> = withContext(Dispatchers.IO) {
+    val safeName = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val files = readDatasetFiles(context, "Documents/VoiceRecorder/$safeName")
+    files.filter { it.name.endsWith(".txt") }.mapNotNull { file ->
+        context.contentResolver.openInputStream(file.uri)?.use { it.readBytes().toString(Charsets.UTF_8).trim() }
+            ?.takeIf { it.isNotBlank() }
+    }.toSet()
+}
+
 private fun csvCell(value: String): String = "\"${value.replace("\"", "\"\"").replace("\n", " ").replace("\r", " ")}\""
 
 private suspend fun writeDatasetFile(context: Context, relativePath: String, name: String, mimeType: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
@@ -471,6 +480,7 @@ internal fun VoiceRecorderScreen() {
     var importedPhrases by remember { mutableStateOf(loadImportedPhrases(aiPrefs)) }
     var importCategory by remember { mutableStateOf("") }
     var importSubcategory by remember { mutableStateOf("") }
+    var recordedTexts by remember { mutableStateOf<Set<String>>(emptySet()) }
     var recording by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var current by remember { mutableStateOf<CurrentRecording?>(null) }
@@ -483,10 +493,16 @@ internal fun VoiceRecorderScreen() {
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPreviewing by remember { mutableStateOf(false) }
 
+    fun phrasesFor(level: PhraseLevel): List<String> {
+        val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
+        return (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported)
+            .distinct()
+            .filterNot { it.trim() in recordedTexts }
+    }
+
     fun selectLevel(level: PhraseLevel) {
         selectedLevel = level
-        val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
-        phrases = (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported).distinct()
+        phrases = phrasesFor(level)
         selectedPhrase = 0
         current = null
         trimStart = 0f
@@ -593,6 +609,10 @@ internal fun VoiceRecorderScreen() {
         val name = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val id = voiceId.trim().ifBlank { name }
         val phrase = phrases.getOrNull(selectedPhrase) ?: return
+        if (phrase.trim() in recordedTexts) {
+            message = "ဒီစာသားကို အသံသွင်းပြီးသားဖြစ်လို့ ဖယ်ထားပါတယ်။"
+            return
+        }
         val trimmed = WavFile.trim(clip.pcm, trimStart.toLong(), trimEnd.toLong())
         if (trimmed.isEmpty()) { message = "Trim အပိုင်း မမှန်ပါ။"; return }
         scope.launch(Dispatchers.IO) {
@@ -627,6 +647,7 @@ internal fun VoiceRecorderScreen() {
                 val pairCount = exportDatasetFiles(context, name, id)
                 withContext(Dispatchers.Main) {
                     rememberVoiceProfile()
+                    recordedTexts = recordedTexts + phrase.trim()
                     savedCount = pairCount
                     message = "${"%04d".format(nextNumber)}.wav + .txt သိမ်းပြီး manifest.json, metadata.csv, $name-dataset.zip ကို update လုပ်ပြီးပါပြီ။"
                 }
@@ -673,7 +694,7 @@ internal fun VoiceRecorderScreen() {
                 val generated = generateBurmesePhrases(aiEndpoint, key, model, selectedLevel, count)
                 val merged = (generatedByLevel[selectedLevel].orEmpty() + generated).distinct()
                 generatedByLevel = generatedByLevel + (selectedLevel to merged)
-                phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + merged).distinct()
+                phrases = phrasesFor(selectedLevel)
                 aiPrefs.edit().putString("endpoint", aiEndpoint.trim()).putString("model", model).putString("api_key", key).apply()
                 message = "${selectedLevel.title} အတွက် စကားစု ${generated.size} ခု ထည့်ပြီးပါပြီ။"
             } catch (error: Throwable) {
@@ -689,8 +710,7 @@ internal fun VoiceRecorderScreen() {
         importedPhrases = merged
         saveImportedPhrases(aiPrefs, merged)
         backupImportedPhrases(context, merged)
-        val imported = merged.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
-        phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty() + imported).distinct()
+        phrases = phrasesFor(selectedLevel)
         message = "အမျိုးအစားခွဲထားသော စကားစု ${records.size} ခု import လုပ်ပြီးပါပြီ။"
     }
 
@@ -736,9 +756,15 @@ internal fun VoiceRecorderScreen() {
     }
 
     DisposableEffect(Unit) { onDispose { stopRecording(); recorderJob?.cancel(); player?.release() } }
-    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory) {
-        val imported = importedPhrases.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
-        phrases = (PhraseCatalog.byLevel.getValue(selectedLevel) + generatedByLevel[selectedLevel].orEmpty() + imported).distinct()
+    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory, recordedTexts) {
+        phrases = phrasesFor(selectedLevel)
+    }
+    LaunchedEffect(voiceName) {
+        recordedTexts = readRecordedPhraseTexts(context, voiceName)
+        selectedPhrase = 0
+        current = null
+        trimStart = 0f
+        trimEnd = 0f
     }
 
     val listState = rememberLazyListState()
