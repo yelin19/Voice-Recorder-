@@ -1020,7 +1020,12 @@ internal fun VoiceRecorderScreen() {
             item(key = "voice_fields") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
-                        voiceName, { voiceName = it }, label = { Text("Voice name") },
+                        voiceName, {
+                            voiceName = it
+                            voiceProfiles.firstOrNull { profile -> profile.name.equals(it.trim(), ignoreCase = true) }?.let { profile ->
+                                voiceId = profile.id
+                            }
+                        }, label = { Text("Voice name") },
                         modifier = Modifier.weight(1f).testTag("voice_name").bringIntoViewOnFocus(), singleLine = true
                     )
                     OutlinedTextField(
