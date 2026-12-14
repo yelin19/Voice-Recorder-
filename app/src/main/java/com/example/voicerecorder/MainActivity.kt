@@ -426,6 +426,52 @@ private fun saveImportedPhrases(prefs: android.content.SharedPreferences, record
     prefs.edit().putString("imported_phrases", importedPhrasesJson(records)).apply()
 }
 
+private fun loadCategoryLibrary(prefs: android.content.SharedPreferences): Map<String, List<String>> = runCatching {
+    val root = JSONObject(prefs.getString("category_library", "{}"))
+    root.keys().asSequence().associateWith { category ->
+        val values = root.optJSONArray(category) ?: JSONArray()
+        (0 until values.length()).map { values.optString(it).trim() }.filter { it.isNotBlank() }.distinct()
+    }
+}.getOrDefault(emptyMap())
+
+private fun saveCategoryLibrary(prefs: android.content.SharedPreferences, library: Map<String, List<String>>) {
+    val root = JSONObject().apply {
+        library.toSortedMap().forEach { (category, subcategories) ->
+            put(category, JSONArray(subcategories.distinct().sorted()))
+        }
+    }
+    prefs.edit().putString("category_library", root.toString()).apply()
+}
+
+private fun backupCategoryLibrary(context: Context, library: Map<String, List<String>>) {
+    val root = JSONObject().apply {
+        library.toSortedMap().forEach { (category, subcategories) -> put(category, JSONArray(subcategories.distinct().sorted())) }
+    }
+    val resolver = context.contentResolver
+    val collection = MediaStore.Files.getContentUri("external")
+    resolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+        arrayOf("Documents/VoiceRecorder/", "category-library.json"),
+        null
+    )?.use { cursor ->
+        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+        while (cursor.moveToNext()) resolver.delete(Uri.withAppendedPath(collection, cursor.getLong(idColumn).toString()), null, null)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "category-library.json")
+        put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "Documents/VoiceRecorder")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(collection, values) ?: return
+    runCatching {
+        resolver.openOutputStream(uri)?.use { it.write(root.toString(2).toByteArray(Charsets.UTF_8)) }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    }.onFailure { resolver.delete(uri, null, null) }
+}
+
 private fun backupImportedPhrases(context: Context, records: List<ImportedPhrase>) {
     val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, "phrase-library-backup-${System.currentTimeMillis()}.json")
@@ -570,6 +616,11 @@ internal fun VoiceRecorderScreen() {
     var phrases by remember { mutableStateOf(PhraseCatalog.byLevel.getValue(PhraseLevel.LEVEL_1)) }
     var generatedByLevel by remember { mutableStateOf(PhraseLevel.entries.associateWith { emptyList<String>() }) }
     var importedPhrases by remember { mutableStateOf(loadImportedPhrases(aiPrefs)) }
+    var categoryLibrary by remember { mutableStateOf(loadCategoryLibrary(aiPrefs)) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showAddSubcategoryDialog by remember { mutableStateOf(false) }
+    var newCategoryName by remember { mutableStateOf("") }
+    var newSubcategoryName by remember { mutableStateOf("") }
     var importCategory by remember { mutableStateOf("") }
     var importSubcategory by remember { mutableStateOf("") }
     var recordedTexts by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -840,6 +891,13 @@ internal fun VoiceRecorderScreen() {
         importedPhrases = merged
         saveImportedPhrases(aiPrefs, merged)
         backupImportedPhrases(context, merged)
+        val updatedLibrary = categoryLibrary.toMutableMap()
+        records.forEach { record ->
+            updatedLibrary[record.category] = (updatedLibrary[record.category].orEmpty() + record.subcategory).distinct().sorted()
+        }
+        categoryLibrary = updatedLibrary
+        saveCategoryLibrary(aiPrefs, updatedLibrary)
+        backupCategoryLibrary(context, updatedLibrary)
         phrases = phrasesFor(selectedLevel)
         message = "အမျိုးအစားခွဲထားသော စကားစု ${records.size} ခု import လုပ်ပြီးပါပြီ။"
     }
@@ -909,9 +967,10 @@ internal fun VoiceRecorderScreen() {
     val currentPhrase = phrases.getOrNull(selectedPhrase)
     val canPlay = current != null
     val canSave = current != null && currentPhrase != null
-    val availableCategories = importedPhrases.filter { it.level == selectedLevel }.map { it.category }.distinct().sorted()
-    val availableSubcategories = importedPhrases.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category == importCategory) }
-        .map { it.subcategory }.distinct().sorted()
+    val availableCategories = (categoryLibrary.keys + importedPhrases.filter { it.level == selectedLevel }.map { it.category })
+        .distinct().sorted()
+    val availableSubcategories = (categoryLibrary[importCategory].orEmpty() + importedPhrases.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category == importCategory) }
+        .map { it.subcategory }).distinct().sorted()
 
     LaunchedEffect(message) { message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
@@ -1187,6 +1246,14 @@ internal fun VoiceRecorderScreen() {
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { showAddCategoryDialog = true }, modifier = Modifier.weight(1f)) {
+                                Text("+ Category Add")
+                            }
+                            OutlinedButton(onClick = { showAddSubcategoryDialog = true }, enabled = importCategory.isNotBlank(), modifier = Modifier.weight(1f)) {
+                                Text("+ Subcategory Add")
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 importCategory, { importCategory = it }, label = { Text("Category filter") },
                                 modifier = Modifier.weight(1f).testTag("category_filter").bringIntoViewOnFocus(), singleLine = true
@@ -1255,6 +1322,71 @@ internal fun VoiceRecorderScreen() {
                     Text("${index + 1}. $phrase", color = if (index == selectedPhrase) Color(0xFF64E5FF) else Color.White, modifier = Modifier.fillMaxWidth())
                 }
             }
+        }
+        if (showAddCategoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddCategoryDialog = false },
+                title = { Text("Category Add") },
+                text = {
+                    OutlinedTextField(
+                        value = newCategoryName,
+                        onValueChange = { newCategoryName = it },
+                        label = { Text("Category name") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val name = newCategoryName.trim()
+                        if (name.isNotBlank()) {
+                            val updated = categoryLibrary.toMutableMap()
+                            updated.putIfAbsent(name, emptyList())
+                            categoryLibrary = updated
+                            saveCategoryLibrary(aiPrefs, updated)
+                            backupCategoryLibrary(context, updated)
+                            importCategory = name
+                            importSubcategory = ""
+                            saveLevelFilters(voicePrefs, selectedLevel, name, "")
+                            newCategoryName = ""
+                            showAddCategoryDialog = false
+                            message = "Category '$name' ကို အရင်သိမ်းပြီးပါပြီ။ အခု Subcategory Add လုပ်နိုင်ပါပြီ။"
+                        }
+                    }) { Text("Add") }
+                },
+                dismissButton = { TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") } }
+            )
+        }
+        if (showAddSubcategoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddSubcategoryDialog = false },
+                title = { Text("Subcategory Add — $importCategory") },
+                text = {
+                    OutlinedTextField(
+                        value = newSubcategoryName,
+                        onValueChange = { newSubcategoryName = it },
+                        label = { Text("Subcategory name") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val name = newSubcategoryName.trim()
+                        if (importCategory.isNotBlank() && name.isNotBlank()) {
+                            val updated = categoryLibrary.toMutableMap()
+                            updated[importCategory] = (updated[importCategory].orEmpty() + name).distinct().sorted()
+                            categoryLibrary = updated
+                            saveCategoryLibrary(aiPrefs, updated)
+                            backupCategoryLibrary(context, updated)
+                            importSubcategory = name
+                            saveLevelFilters(voicePrefs, selectedLevel, importCategory, name)
+                            newSubcategoryName = ""
+                            showAddSubcategoryDialog = false
+                            message = "${importCategory} အောက်မှာ Subcategory '$name' ကို သိမ်းပြီးပါပြီ။ အခု phrase file Import လုပ်နိုင်ပါပြီ။"
+                        }
+                    }) { Text("Add") }
+                },
+                dismissButton = { TextButton(onClick = { showAddSubcategoryDialog = false }) { Text("Cancel") } }
+            )
         }
         }
     }
