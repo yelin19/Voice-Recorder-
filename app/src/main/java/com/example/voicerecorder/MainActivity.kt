@@ -476,6 +476,27 @@ private fun saveVoiceProfiles(prefs: android.content.SharedPreferences, profiles
     prefs.edit().putString("voice_profiles", array.toString()).apply()
 }
 
+private fun loadLevelVoice(prefs: android.content.SharedPreferences, level: PhraseLevel): VoiceProfile? {
+    val name = prefs.getString("level_${level.name}_voice_name", "").orEmpty().trim()
+    if (name.isBlank()) return null
+    val id = prefs.getString("level_${level.name}_voice_id", name).orEmpty().trim().ifBlank { name }
+    return VoiceProfile(name, id)
+}
+
+private fun saveLevelVoice(prefs: android.content.SharedPreferences, level: PhraseLevel, profile: VoiceProfile) {
+    prefs.edit()
+        .putString("level_${level.name}_voice_name", profile.name)
+        .putString("level_${level.name}_voice_id", profile.id)
+        .apply()
+}
+
+private fun saveLevelFilters(prefs: android.content.SharedPreferences, level: PhraseLevel, category: String, subcategory: String) {
+    prefs.edit()
+        .putString("level_${level.name}_category", category)
+        .putString("level_${level.name}_subcategory", subcategory)
+        .apply()
+}
+
 @Composable
 private fun RecordedHistoryPage(
     voiceName: String,
@@ -542,6 +563,8 @@ internal fun VoiceRecorderScreen() {
     var generationCountText by remember { mutableStateOf("25") }
     var selectedLevel by remember { mutableStateOf(PhraseLevel.LEVEL_1) }
     var levelMenu by remember { mutableStateOf(false) }
+    var categoryMenu by remember { mutableStateOf(false) }
+    var subcategoryMenu by remember { mutableStateOf(false) }
     var selectedPhrase by remember { mutableStateOf(0) }
     var customPhrase by remember { mutableStateOf("") }
     var phrases by remember { mutableStateOf(PhraseCatalog.byLevel.getValue(PhraseLevel.LEVEL_1)) }
@@ -573,7 +596,16 @@ internal fun VoiceRecorderScreen() {
     }
 
     fun selectLevel(level: PhraseLevel) {
+        val currentName = voiceName.trim()
+        if (currentName.isNotBlank()) saveLevelVoice(voicePrefs, selectedLevel, VoiceProfile(currentName, voiceId.trim().ifBlank { currentName }))
+        saveLevelFilters(voicePrefs, selectedLevel, importCategory, importSubcategory)
         selectedLevel = level
+        loadLevelVoice(voicePrefs, level)?.let {
+            voiceName = it.name
+            voiceId = it.id
+        }
+        importCategory = voicePrefs.getString("level_${level.name}_category", "").orEmpty()
+        importSubcategory = voicePrefs.getString("level_${level.name}_subcategory", "").orEmpty()
         phrases = phrasesFor(level)
         selectedPhrase = 0
         current = null
@@ -599,6 +631,7 @@ internal fun VoiceRecorderScreen() {
         val updated = (voiceProfiles.filterNot { it.name.equals(name, true) } + VoiceProfile(name, id)).takeLast(30)
         voiceProfiles = updated
         saveVoiceProfiles(voicePrefs, updated)
+        saveLevelVoice(voicePrefs, selectedLevel, VoiceProfile(name, id))
     }
 
     fun stopRecording() {
@@ -856,6 +889,12 @@ internal fun VoiceRecorderScreen() {
     LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory, recordedTexts) {
         phrases = phrasesFor(selectedLevel)
     }
+    LaunchedEffect(Unit) {
+        loadLevelVoice(voicePrefs, selectedLevel)?.let {
+            voiceName = it.name
+            voiceId = it.id
+        }
+    }
     LaunchedEffect(voiceName) {
         recordedTexts = readRecordedPhraseTexts(context, voiceName)
         if (showHistory) historyItems = readRecordedHistory(context, voiceName)
@@ -870,6 +909,9 @@ internal fun VoiceRecorderScreen() {
     val currentPhrase = phrases.getOrNull(selectedPhrase)
     val canPlay = current != null
     val canSave = current != null && currentPhrase != null
+    val availableCategories = importedPhrases.filter { it.level == selectedLevel }.map { it.category }.distinct().sorted()
+    val availableSubcategories = importedPhrases.filter { it.level == selectedLevel && (importCategory.isBlank() || it.category == importCategory) }
+        .map { it.subcategory }.distinct().sorted()
 
     LaunchedEffect(message) { message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
@@ -909,7 +951,7 @@ internal fun VoiceRecorderScreen() {
                 Column {
                     Text("Offline Voice Recorder", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Text("WAV + TXT dataset ကို တစ်ကြောင်းချင်း ဖန်တီးပါ", color = Color(0xFFB8C0D5), fontSize = 13.sp)
-                    OutlinedButton(onClick = { showHistory = true; refreshHistory() }) {
+                    OutlinedButton(onClick = { showHistory = true; refreshHistory() }, enabled = !recording && current == null) {
                         Text("History / Management")
                     }
                 }
@@ -945,6 +987,10 @@ internal fun VoiceRecorderScreen() {
                         }
                     }
                 }
+                OutlinedButton(onClick = {
+                    rememberVoiceProfile()
+                    message = "${selectedLevel.title} အတွက် $voiceName voice ကို သိမ်းပြီးပါပြီ။"
+                }) { Text("ဒီ Level အတွက် Voice သိမ်းမည်") }
             }
 
             // 2 — update dataset package
@@ -958,10 +1004,10 @@ internal fun VoiceRecorderScreen() {
             item(key = "level") {
                 Column {
                     Box {
-                        OutlinedButton(onClick = { levelMenu = true }, modifier = Modifier.testTag("level_selector")) { Text(selectedLevel.title) }
+                        OutlinedButton(onClick = { levelMenu = true }, enabled = !recording && current == null, modifier = Modifier.testTag("level_selector")) { Text(selectedLevel.title) }
                         DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
                             PhraseLevel.entries.forEach { level ->
-                                DropdownMenuItem(text = { Text(level.title) }, onClick = { selectLevel(level); levelMenu = false })
+                                DropdownMenuItem(enabled = !recording && current == null, text = { Text(level.title) }, onClick = { selectLevel(level); levelMenu = false })
                             }
                         }
                     }
@@ -1095,7 +1141,18 @@ internal fun VoiceRecorderScreen() {
                         customPhrase, { customPhrase = it }, label = { Text("Custom phrase ထည့်ရန်") },
                         modifier = Modifier.fillMaxWidth().testTag("custom_phrase").bringIntoViewOnFocus(), singleLine = false
                     )
-                    TextButton(onClick = { if (customPhrase.isNotBlank()) { phrases = phrases + customPhrase.trim(); customPhrase = "" } }) { Text("စာကြောင်းထည့်မည်") }
+                    TextButton(onClick = {
+                        val added = customPhrase.trim()
+                        if (added.isNotBlank() && added !in phrases) {
+                            phrases = phrases + added
+                            selectedPhrase = phrases.lastIndex
+                            current = null
+                            trimStart = 0f
+                            trimEnd = 0f
+                            customPhrase = ""
+                            message = "မိမိထည့်သော စာသားကို ${selectedLevel.title} phrase list ထဲ ထည့်ပြီးပါပြီ။"
+                        }
+                    }) { Text("စာကြောင်းထည့်မည်") }
                 }
             }
 
@@ -1105,6 +1162,30 @@ internal fun VoiceRecorderScreen() {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Phrase library Import", fontWeight = FontWeight.Bold)
                         Text("CSV/JSON ကို Category, Subcategory, Level အလိုက် import လုပ်ပါ။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(importCategory.ifBlank { "Category အားလုံး" }, maxLines = 1)
+                                }
+                                DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Category အားလုံး") }, onClick = { importCategory = ""; importSubcategory = ""; saveLevelFilters(voicePrefs, selectedLevel, "", ""); categoryMenu = false })
+                                    availableCategories.forEach { category ->
+                                        DropdownMenuItem(text = { Text(category) }, onClick = { importCategory = category; importSubcategory = ""; saveLevelFilters(voicePrefs, selectedLevel, category, ""); categoryMenu = false })
+                                    }
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { subcategoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(importSubcategory.ifBlank { "Subcategory အားလုံး" }, maxLines = 1)
+                                }
+                                DropdownMenu(expanded = subcategoryMenu, onDismissRequest = { subcategoryMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Subcategory အားလုံး") }, onClick = { importSubcategory = ""; saveLevelFilters(voicePrefs, selectedLevel, importCategory, ""); subcategoryMenu = false })
+                                    availableSubcategories.forEach { subcategory ->
+                                        DropdownMenuItem(text = { Text(subcategory) }, onClick = { importSubcategory = subcategory; saveLevelFilters(voicePrefs, selectedLevel, importCategory, subcategory); subcategoryMenu = false })
+                                    }
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 importCategory, { importCategory = it }, label = { Text("Category filter") },
