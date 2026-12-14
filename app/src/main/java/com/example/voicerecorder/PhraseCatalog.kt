@@ -14,7 +14,7 @@ object PhraseCatalog {
             "သောက်ပါ", "ဖွင့်ပါ", "ပိတ်ပါ", "သိမ်းပါ", "ဖျက်ပါ", "ပြန်ပါ", "စတင်ပါ",
             "ရပ်ပါ", "ကောင်းပါတယ်", "မကောင်းသေးပါဘူး", "အသံ", "ဗီဒီယို", "စာတန်း",
             "ဖိုင်", "အက်ပ်", "ဆက်တင်", "အင်တာနက်", "ဒေါင်းလုပ်", "ရှာဖွေပါ"
-        ),
+        ) + buildLevel1SoundPatterns(),
         PhraseLevel.LEVEL_2 to listOf(
             "ခဏစောင့်ပါ", "ဒီမှာထားပါ", "အခုလာပါ", "ပြန်ပြောပါ", "နားလည်ပါပြီ",
             "မနားလည်သေးပါဘူး", "ထပ်စမ်းကြည့်ပါ", "ဒီခလုတ်ကိုနှိပ်ပါ", "အသံကိုနားထောင်ပါ",
@@ -51,4 +51,48 @@ object PhraseCatalog {
             "ပြီးသွားတဲ့အခါ WAV နဲ့ TXT ဖိုင်ကို တစ်တွဲတည်း သိမ်းထားပါမယ်။"
         )
     )
+}
+
+/**
+ * Burmese Level 1 pronunciation coverage. These are sound-pattern prompts rather than
+ * vocabulary, so the recorder can collect the same vowel, ending and medial patterns
+ * across the consonant groups from က through အ.
+ */
+private fun buildLevel1SoundPatterns(): List<String> {
+    val consonants = listOf(
+        "က", "ခ", "ဂ", "ဃ", "င", "စ", "ဆ", "ဇ", "ဈ", "ည",
+        "ဋ", "ဌ", "ဍ", "ဎ", "ဏ", "တ", "ထ", "ဒ", "ဓ", "န",
+        "ပ", "ဖ", "ဗ", "ဘ", "မ", "ယ", "ရ", "လ", "ဝ", "သ",
+        "ဟ", "ဠ", "အ"
+    )
+    val vowelAndEndingPatterns = listOf(
+        "", "ာ", "ား", "ိ", "ီ", "ီး", "ု", "ူ", "ူး", "ေ", "ဲ",
+        "ို", "ိုး", "ို့", "ော", "ံ", "င်", "င်း", "က်", "န်", "န်း",
+        "မ်", "မ်း", "ပ်", "တ်", "က်", "ိုင်", "ိုင်း", "ေါင်", "ေါင်း"
+    )
+    val medialPatterns = listOf("", "ျ", "ြ", "ွ", "ှ", "ျွ", "ြွ")
+
+    val generated = buildList {
+        consonants.forEach { consonant ->
+            medialPatterns.forEach { medial ->
+                vowelAndEndingPatterns.forEach { ending ->
+                    add(consonant + medial + ending)
+                }
+            }
+        }
+    }
+
+    // Common, easily distinguishable examples that exercise the combined medial forms.
+    val commonCombined = listOf(
+        "ကျ", "ကျာ", "ကျား", "ကျိ", "ကျီ", "ကျီး", "ကျု", "ကျူ", "ကျူး", "ကျေ", "ကျဲ",
+        "ကျံ", "ကျန်", "ကျန်း", "ကျမ်း", "ကျင်", "ကျင်း", "ကျင့်", "ကျစ်", "ကျက်", "ကျို",
+        "ကျိုး", "ကျိုင်း", "ကျိုင်", "ကျွ", "ကျွာ", "ကျွား", "ကျွဲ", "ကျွေး", "ကျွတ်",
+        "ကျွန်း", "ကျွမ်း", "ကျွံ", "ကျွင်း", "ကြ", "ကြာ", "ကြား", "ကြိ", "ကြီ", "ကြီး",
+        "ကြု", "ကြူ", "ကြူး", "ကြေ", "ကြဲ", "ကြံ", "ကြန်", "ကြမ်း", "ကြပ်", "ကြက်",
+        "ကြင်", "ကြင်း", "ကြင့်", "ကြစ်", "ကြို", "ကြို့", "ကြိုး", "ကြိုက်", "ကြောင်",
+        "ကြောင်း", "ကြွ", "ကြွာ", "ကြွား", "ကြွေ", "ကြွေး", "ကြွက်", "ကြွင်း", "ကြွမ်း",
+        "ကြွပ်", "ကြွတ်", "ကြွံ", "ကွ", "ကွာ", "ကွား", "ကွေ", "ကွေ့", "ကွေး", "ကွဲ",
+        "ကွံ့", "ကွမ်း", "ကွပ်", "ကွတ်", "ကွက်", "ကွင်", "ကွင်း", "ကွန်း", "ကွယ်"
+    )
+    return (generated + commonCombined).distinct()
 }
