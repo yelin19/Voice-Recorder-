@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -138,6 +140,26 @@ private suspend fun readRecordedPhraseTexts(context: Context, voiceName: String)
         context.contentResolver.openInputStream(file.uri)?.use { it.readBytes().toString(Charsets.UTF_8).trim() }
             ?.takeIf { it.isNotBlank() }
     }.toSet()
+}
+
+private data class RecordedHistoryItem(
+    val stem: String,
+    val text: String,
+    val wavUri: Uri,
+    val txtUri: Uri
+)
+
+private suspend fun readRecordedHistory(context: Context, voiceName: String): List<RecordedHistoryItem> = withContext(Dispatchers.IO) {
+    val safeName = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val files = readDatasetFiles(context, "Documents/VoiceRecorder/$safeName")
+    val wavFiles = files.filter { it.name.endsWith(".wav") }.associateBy { it.name.removeSuffix(".wav") }
+    val txtFiles = files.filter { it.name.endsWith(".txt") }.associateBy { it.name.removeSuffix(".txt") }
+    txtFiles.keys.intersect(wavFiles.keys).mapNotNull { stem ->
+        val txt = txtFiles[stem] ?: return@mapNotNull null
+        val wav = wavFiles[stem] ?: return@mapNotNull null
+        val text = context.contentResolver.openInputStream(txt.uri)?.use { it.readBytes().toString(Charsets.UTF_8).trim() }.orEmpty()
+        RecordedHistoryItem(stem, text, wav.uri, txt.uri)
+    }.sortedBy { it.stem }
 }
 
 private fun csvCell(value: String): String = "\"${value.replace("\"", "\"\"").replace("\n", " ").replace("\r", " ")}\""
@@ -454,6 +476,53 @@ private fun saveVoiceProfiles(prefs: android.content.SharedPreferences, profiles
     prefs.edit().putString("voice_profiles", array.toString()).apply()
 }
 
+@Composable
+private fun RecordedHistoryPage(
+    voiceName: String,
+    historyItems: List<RecordedHistoryItem>,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: (RecordedHistoryItem) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onBack) { Text("‹ Back") }
+                Text("Recorded History", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = onRefresh) { Text("Refresh") }
+            }
+            Text("Voice: ${voiceName.ifBlank { "unnamed-voice" }}", color = Color(0xFFB8C0D5), fontSize = 13.sp)
+            Text("သိမ်းပြီးသား WAV + TXT pair ${historyItems.size} ခု", color = Color(0xFF64E5FF), fontSize = 13.sp)
+        }
+        if (historyItems.isEmpty()) {
+            item {
+                Text(
+                    "ဒီ Voice name အတွက် recorded history မရှိသေးပါ။",
+                    color = Color(0xFFB8C0D5),
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            }
+        } else {
+            items(historyItems, key = { it.stem }) { record ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF232A3B)), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(record.stem, color = Color(0xFF64E5FF), fontWeight = FontWeight.Bold)
+                            Text(record.text.ifBlank { "(စာသားမရှိပါ)" }, color = Color.White)
+                            Text("${record.stem}.wav + ${record.stem}.txt", color = Color(0xFFB8C0D5), fontSize = 11.sp)
+                        }
+                        TextButton(onClick = { onDelete(record) }) { Text("Delete", color = Color(0xFFFF8A80)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VoiceRecorderScreen() {
@@ -492,6 +561,9 @@ internal fun VoiceRecorderScreen() {
     var audioRecord by remember { mutableStateOf<AudioRecord?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPreviewing by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var historyItems by remember { mutableStateOf<List<RecordedHistoryItem>>(emptyList()) }
+    var historyDeleteCandidate by remember { mutableStateOf<RecordedHistoryItem?>(null) }
 
     fun phrasesFor(level: PhraseLevel): List<String> {
         val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
@@ -673,6 +745,31 @@ internal fun VoiceRecorderScreen() {
         }
     }
 
+    fun refreshHistory() {
+        scope.launch {
+            historyItems = readRecordedHistory(context, voiceName)
+            recordedTexts = readRecordedPhraseTexts(context, voiceName)
+        }
+    }
+
+    fun deleteHistoryPair(item: RecordedHistoryItem) {
+        scope.launch(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            resolver.delete(item.wavUri, null, null)
+            resolver.delete(item.txtUri, null, null)
+            val name = voiceName.trim().ifBlank { "unnamed-voice" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val id = voiceId.trim().ifBlank { name }
+            runCatching { exportDatasetFiles(context, name, id) }
+            withContext(Dispatchers.Main) {
+                historyDeleteCandidate = null
+                historyItems = readRecordedHistory(context, voiceName)
+                recordedTexts = readRecordedPhraseTexts(context, voiceName)
+                savedCount = historyItems.size
+                message = "${item.stem} WAV + TXT pair ကို ဖျက်ပြီးပါပြီ။"
+            }
+        }
+    }
+
     fun generateAiPhrases() {
         val key = aiApiKey.trim()
         val model = aiModel.trim()
@@ -761,6 +858,7 @@ internal fun VoiceRecorderScreen() {
     }
     LaunchedEffect(voiceName) {
         recordedTexts = readRecordedPhraseTexts(context, voiceName)
+        if (showHistory) historyItems = readRecordedHistory(context, voiceName)
         selectedPhrase = 0
         current = null
         trimStart = 0f
@@ -776,6 +874,24 @@ internal fun VoiceRecorderScreen() {
     LaunchedEffect(message) { message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
     Surface(Modifier.fillMaxSize()) {
+        if (showHistory) {
+            RecordedHistoryPage(
+                voiceName = voiceName,
+                historyItems = historyItems,
+                onBack = { showHistory = false },
+                onRefresh = { refreshHistory() },
+                onDelete = { historyDeleteCandidate = it }
+            )
+            historyDeleteCandidate?.let { item ->
+                AlertDialog(
+                    onDismissRequest = { historyDeleteCandidate = null },
+                    title = { Text("Delete recorded pair?") },
+                    text = { Text("${item.stem}.wav နဲ့ ${item.stem}.txt ကို အတူတကွ ဖျက်မလား? ဒီလုပ်ဆောင်ချက်ကို ပြန်မရနိုင်ပါ။") },
+                    confirmButton = { TextButton(onClick = { deleteHistoryPair(item) }) { Text("Delete", color = Color(0xFFFF8A80)) } },
+                    dismissButton = { TextButton(onClick = { historyDeleteCandidate = null }) { Text("Cancel") } }
+                )
+            }
+        } else {
         // ONE scroll container for the whole screen. Everything below is an item of this LazyColumn,
         // including the phrase list (no nested LazyColumn, no weight(1f)).
         LazyColumn(
@@ -793,6 +909,9 @@ internal fun VoiceRecorderScreen() {
                 Column {
                     Text("Offline Voice Recorder", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Text("WAV + TXT dataset ကို တစ်ကြောင်းချင်း ဖန်တီးပါ", color = Color(0xFFB8C0D5), fontSize = 13.sp)
+                    OutlinedButton(onClick = { showHistory = true; refreshHistory() }) {
+                        Text("History / Management")
+                    }
                 }
             }
 
@@ -1055,6 +1174,7 @@ internal fun VoiceRecorderScreen() {
                     Text("${index + 1}. $phrase", color = if (index == selectedPhrase) Color(0xFF64E5FF) else Color.White, modifier = Modifier.fillMaxWidth())
                 }
             }
+        }
         }
     }
 }
