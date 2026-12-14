@@ -551,6 +551,49 @@ private fun RecordedHistoryPage(
     onRefresh: () -> Unit,
     onDelete: (RecordedHistoryItem) -> Unit
 ) {
+    val context = LocalContext.current
+    var playingStem by remember { mutableStateOf<String?>(null) }
+    var historyPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { historyPlayer?.stop() }
+            runCatching { historyPlayer?.release() }
+            historyPlayer = null
+        }
+    }
+
+    fun stopHistoryPlayback() {
+        runCatching { historyPlayer?.stop() }
+        runCatching { historyPlayer?.release() }
+        historyPlayer = null
+        playingStem = null
+    }
+
+    fun playHistoryItem(item: RecordedHistoryItem) {
+        if (playingStem == item.stem) {
+            stopHistoryPlayback()
+            return
+        }
+        stopHistoryPlayback()
+        runCatching {
+            historyPlayer = MediaPlayer().apply {
+                setDataSource(context, item.wavUri)
+                setOnCompletionListener {
+                    it.release()
+                    historyPlayer = null
+                    playingStem = null
+                }
+                prepare()
+                start()
+            }
+            playingStem = item.stem
+        }.onFailure {
+            stopHistoryPlayback()
+            Toast.makeText(context, "${item.stem}.wav ကို ဖွင့်၍မရပါ။", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
         contentPadding = PaddingValues(16.dp),
@@ -582,7 +625,10 @@ private fun RecordedHistoryPage(
                             Text(record.text.ifBlank { "(စာသားမရှိပါ)" }, color = Color.White)
                             Text("${record.stem}.wav + ${record.stem}.txt", color = Color(0xFFB8C0D5), fontSize = 11.sp)
                         }
-                        TextButton(onClick = { onDelete(record) }) { Text("Delete", color = Color(0xFFFF8A80)) }
+                        TextButton(onClick = { playHistoryItem(record) }) {
+                            Text(if (playingStem == record.stem) "Stop" else "Play")
+                        }
+                        TextButton(onClick = { if (playingStem == record.stem) stopHistoryPlayback(); onDelete(record) }) { Text("Delete", color = Color(0xFFFF8A80)) }
                     }
                 }
             }
