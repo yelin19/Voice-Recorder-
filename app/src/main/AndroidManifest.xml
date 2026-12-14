@@ -3,7 +3,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:theme="@style/AppTheme"
-        android:label="Voice Recorder"
+        android:label="Burmese Voice Dataset Recorder"
+        android:icon="@drawable/ic_voice_recorder"
+        android:roundIcon="@drawable/ic_voice_recorder"
         android:allowBackup="true"
         android:supportsRtl="true">
         <activity
