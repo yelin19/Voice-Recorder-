@@ -688,6 +688,7 @@ internal fun VoiceRecorderScreen() {
     var newSubcategoryName by remember { mutableStateOf("") }
     var importCategory by remember { mutableStateOf("") }
     var importSubcategory by remember { mutableStateOf("") }
+    var importedOnly by remember { mutableStateOf(false) }
     var recordedTexts by remember { mutableStateOf<Set<String>>(emptySet()) }
     var recording by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
@@ -706,6 +707,7 @@ internal fun VoiceRecorderScreen() {
 
     fun phrasesFor(level: PhraseLevel): List<String> {
         val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
+        if (importedOnly) return imported.distinct().filterNot { it.trim() in recordedTexts }
         return (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported)
             .distinct()
             .filterNot { it.trim() in recordedTexts }
@@ -1009,8 +1011,9 @@ internal fun VoiceRecorderScreen() {
     }
 
     DisposableEffect(Unit) { onDispose { stopRecording(); recorderJob?.cancel(); player?.release() } }
-    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory, recordedTexts) {
+    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory, importedOnly, recordedTexts) {
         phrases = phrasesFor(selectedLevel)
+        selectedPhrase = selectedPhrase.coerceIn(0, (phrases.lastIndex).coerceAtLeast(0))
     }
     LaunchedEffect(Unit) {
         loadLevelVoice(voicePrefs, selectedLevel)?.let {
@@ -1141,6 +1144,25 @@ internal fun VoiceRecorderScreen() {
                         }
                     }
                     Text(selectedLevel.description, color = Color(0xFFB8C0D5), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                importedOnly = !importedOnly
+                                selectedPhrase = 0
+                                current = null
+                                trimStart = 0f
+                                trimEnd = 0f
+                            },
+                            enabled = !recording && current == null
+                        ) {
+                            Text(if (importedOnly) "Imported words only" else "All words")
+                        }
+                        Text(
+                            if (importedOnly) "Import လုပ်ထားသောစာများကိုသာ ရွေးမည်" else "Built-in + Import စာများ",
+                            color = Color(0xFFB8C0D5),
+                            fontSize = 11.sp
+                        )
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("သိမ်းပြီး: $savedCount", color = Color(0xFF64E5FF), modifier = Modifier.weight(1f))
                         Text("စာကြောင်း ${if (phrases.isEmpty()) 0 else selectedPhrase + 1}/${phrases.size}", color = Color(0xFFB8C0D5))
@@ -1379,7 +1401,11 @@ internal fun VoiceRecorderScreen() {
 
             // 9 — phrase list: items of the SAME root LazyColumn
             item(key = "phrase_list_header") {
-                Text("Phrase list (${phrases.size})", fontWeight = FontWeight.Bold)
+                Text(
+                    if (importedOnly) "${selectedLevel.title} · Imported Words (${phrases.size})"
+                    else "${selectedLevel.title} · Words (${phrases.size})",
+                    fontWeight = FontWeight.Bold
+                )
             }
             itemsIndexed(phrases) { index, phrase ->
                 TextButton(

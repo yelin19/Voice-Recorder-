@@ -59,30 +59,8 @@ object PhraseCatalog {
  * across the consonant groups from က through အ.
  */
 private fun buildLevel1SoundPatterns(): List<String> {
-    val consonants = listOf(
-        "က", "ခ", "ဂ", "ဃ", "င", "စ", "ဆ", "ဇ", "ဈ", "ည",
-        "ဋ", "ဌ", "ဍ", "ဎ", "ဏ", "တ", "ထ", "ဒ", "ဓ", "န",
-        "ပ", "ဖ", "ဗ", "ဘ", "မ", "ယ", "ရ", "လ", "ဝ", "သ",
-        "ဟ", "ဠ", "အ"
-    )
-    val vowelAndEndingPatterns = listOf(
-        "", "ာ", "ား", "ိ", "ီ", "ီး", "ု", "ူ", "ူး", "ေ", "ဲ",
-        "ို", "ိုး", "ို့", "ော", "ံ", "င်", "င်း", "က်", "န်", "န်း",
-        "မ်", "မ်း", "ပ်", "တ်", "က်", "ိုင်", "ိုင်း", "ေါင်", "ေါင်း"
-    )
-    val medialPatterns = listOf("", "ျ", "ြ", "ွ", "ှ", "ျွ", "ြွ")
-
-    val generated = buildList {
-        consonants.forEach { consonant ->
-            medialPatterns.forEach { medial ->
-                vowelAndEndingPatterns.forEach { ending ->
-                    add(consonant + medial + ending)
-                }
-            }
-        }
-    }
-
-    // Common, easily distinguishable examples that exercise the combined medial forms.
+    // Keep only curated forms. Do not generate every Unicode combination: many such
+    // combinations are not Burmese words or natural pronunciation prompts.
     val commonCombined = listOf(
         "ကျ", "ကျာ", "ကျား", "ကျိ", "ကျီ", "ကျီး", "ကျု", "ကျူ", "ကျူး", "ကျေ", "ကျဲ",
         "ကျံ", "ကျန်", "ကျန်း", "ကျမ်း", "ကျင်", "ကျင်း", "ကျင့်", "ကျစ်", "ကျက်", "ကျို",
@@ -102,5 +80,5 @@ private fun buildLevel1SoundPatterns(): List<String> {
         "ကျွ", "ကျွာ", "ကျွာ့", "ကျွား", "ကျွိ", "ကျွီ", "ကျွီး", "ကျွေ", "ကျွေ့", "ကျွေး", "ကျွဲ", "ကျွဲ့", "ကျွံ", "ကျွံ့", "ကျွင်", "ကျွင့်", "ကျွင်း", "ကျွန်", "ကျွန့်", "ကျွန်း", "ကျွမ်", "ကျွမ့်", "ကျွမ်း", "ကျွယ်", "ကျွယ့်", "ကျွက်", "ကျွစ်", "ကျွတ်", "ကျွပ်",
         "ကြွ", "ကြွာ", "ကြွာ့", "ကြွား", "ကြွိ", "ကြွီ", "ကြွီး", "ကြွေ", "ကြွေ့", "ကြွေး", "ကြွဲ", "ကြွဲ့", "ကြွံ", "ကြွံ့", "ကြွင်", "ကြွင့်", "ကြွင်း", "ကြွန်", "ကြွန့်", "ကြွန်း", "ကြွမ်", "ကြွမ့်", "ကြွမ်း", "ကြွယ်", "ကြွယ့်", "ကြွက်", "ကြွစ်", "ကြွတ်", "ကြွပ်"
     )
-    return (generated + commonCombined + userProvidedKaPatterns).distinct()
+    return (commonCombined + userProvidedKaPatterns).distinct()
 }
