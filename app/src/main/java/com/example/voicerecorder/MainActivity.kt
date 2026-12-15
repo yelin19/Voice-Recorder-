@@ -366,7 +366,12 @@ private data class ImportedPhrase(
     val text: String
 )
 
-private fun parseImportedPhrases(raw: String): List<ImportedPhrase> {
+private fun parseImportedPhrases(
+    raw: String,
+    defaultCategory: String = "အထွေထွေ",
+    defaultSubcategory: String = "အထွေထွေ",
+    defaultLevel: PhraseLevel = PhraseLevel.LEVEL_1
+): List<ImportedPhrase> {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return emptyList()
     if (trimmed.startsWith("[")) {
@@ -382,14 +387,28 @@ private fun parseImportedPhrases(raw: String): List<ImportedPhrase> {
     }
     val lines = trimmed.lines().filter { it.isNotBlank() }
     if (lines.isEmpty()) return emptyList()
-    val header = lines.first().split(',').map { it.trim().lowercase() }
+    val header = lines.first().split(',').map { it.trim().removePrefix("\uFEFF").lowercase() }
     val hasHeader = header.any { it == "category" } && header.any { it == "text" }
+    val hasSingleTextHeader = header.size == 1 && header[0] in setOf("word", "words", "phrase", "text", "စာလုံး", "စကားလုံး")
+    if (hasSingleTextHeader) {
+        return lines.drop(1).mapNotNull { row ->
+            val text = row.trim().removeSurrounding("\"").trim()
+            text.takeIf { it.isNotBlank() }?.let {
+                ImportedPhrase(
+                    defaultCategory.trim().ifBlank { "အထွေထွေ" },
+                    defaultSubcategory.trim().ifBlank { "အထွေထွေ" },
+                    defaultLevel,
+                    it
+                )
+            }
+        }
+    }
     val rows = if (hasHeader) lines.drop(1) else lines
     fun column(row: String, name: String, fallback: Int): String = row.split(',').getOrNull(if (hasHeader) header.indexOf(name).takeIf { it >= 0 } ?: fallback else fallback).orEmpty().trim().removeSurrounding("\"")
     return rows.mapNotNull { row ->
-        val category = column(row, "category", 0).ifBlank { "အထွေထွေ" }
-        val subcategory = column(row, "subcategory", 1).ifBlank { "အထွေထွေ" }
-        val level = parsePhraseLevel(column(row, "level", 2)) ?: PhraseLevel.LEVEL_1
+        val category = column(row, "category", 0).ifBlank { defaultCategory.trim().ifBlank { "အထွေထွေ" } }
+        val subcategory = column(row, "subcategory", 1).ifBlank { defaultSubcategory.trim().ifBlank { "အထွေထွေ" } }
+        val level = parsePhraseLevel(column(row, "level", 2)) ?: defaultLevel
         val text = column(row, "text", 3)
         text.takeIf { it.isNotBlank() }?.let { ImportedPhrase(category, subcategory, level, it) }
     }
@@ -953,7 +972,7 @@ internal fun VoiceRecorderScreen() {
         scope.launch(Dispatchers.IO) {
             try {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                val records = parseImportedPhrases(text)
+                val records = parseImportedPhrases(text, importCategory, importSubcategory, selectedLevel)
                 withContext(Dispatchers.Main) {
                     if (records.isEmpty()) message = "Import ဖိုင်ထဲမှာ မှန်ကန်သော data မတွေ့ပါ။" else applyImportedPhrases(records)
                 }
