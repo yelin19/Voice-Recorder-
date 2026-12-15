@@ -1290,7 +1290,7 @@ internal fun VoiceRecorderScreen() {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202738)), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Phrase library Import", fontWeight = FontWeight.Bold)
-                        Text("CSV/JSON ကို Category, Subcategory, Level အလိုက် import လုပ်ပါ။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
+                        Text("CSV/JSON စာသားများကို အောက်မှာရွေးထားသော Category, Subcategory, Level နေရာမှာ သိမ်းပါမည်။ Backup ကို Documents/VoiceRecorder ထဲ အလိုအလျောက်သိမ်းပါမည်။", fontSize = 11.sp, color = Color(0xFFB8C0D5))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             Box(Modifier.weight(1f)) {
                                 OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1325,11 +1325,11 @@ internal fun VoiceRecorderScreen() {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
-                                importCategory, { importCategory = it }, label = { Text("Category filter") },
+                                importCategory, { importCategory = it }, label = { Text("သိမ်းမည့် Category") },
                                 modifier = Modifier.weight(1f).testTag("category_filter").bringIntoViewOnFocus(), singleLine = true
                             )
                             OutlinedTextField(
-                                importSubcategory, { importSubcategory = it }, label = { Text("Subcategory filter") },
+                                importSubcategory, { importSubcategory = it }, label = { Text("သိမ်းမည့် Subcategory") },
                                 modifier = Modifier.weight(1f).testTag("subcategory_filter").bringIntoViewOnFocus(), singleLine = true
                             )
                         }
@@ -1337,7 +1337,7 @@ internal fun VoiceRecorderScreen() {
                             onClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/csv")) },
                             enabled = true,
                             modifier = Modifier.fillMaxWidth().testTag("import_button")
-                        ) { Text("Import CSV / JSON (Add mode)") }
+                        ) { Text("Import → ရွေးထားသောနေရာမှာ သိမ်းမည်") }
                     }
                 }
             }
