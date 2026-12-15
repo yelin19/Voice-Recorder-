@@ -13,3 +13,4 @@ object PhraseCatalog {
         PhraseLevel.LEVEL_2 to emptyList(),
         PhraseLevel.LEVEL_3 to emptyList()
     )
+}
