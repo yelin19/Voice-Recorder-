@@ -1158,7 +1158,7 @@ internal fun VoiceRecorderScreen() {
                                 Text(if (selectedLevel1Group == "အားလုံး") "Level 1 အုပ်စု: အားလုံး" else "Level 1 အုပ်စု: ${selectedLevel1Group}ကြီး")
                             }
                             DropdownMenu(expanded = level1GroupMenu, onDismissRequest = { level1GroupMenu = false }) {
-                                listOf("အားလုံး", "က", "ခ", "ဂ", "င").forEach { group ->
+                                listOf("အားလုံး", "က", "ခ", "ဂ", "င", "စ").forEach { group ->
                                     DropdownMenuItem(
                                         text = { Text(if (group == "အားလုံး") "အုပ်စုအားလုံး" else "$groupကြီး အုပ်စု") },
                                         onClick = {
