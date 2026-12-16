@@ -674,6 +674,8 @@ internal fun VoiceRecorderScreen() {
     var generationCountText by remember { mutableStateOf("25") }
     var selectedLevel by remember { mutableStateOf(PhraseLevel.LEVEL_1) }
     var levelMenu by remember { mutableStateOf(false) }
+    var level1GroupMenu by remember { mutableStateOf(false) }
+    var selectedLevel1Group by remember { mutableStateOf("အားလုံး") }
     var categoryMenu by remember { mutableStateOf(false) }
     var subcategoryMenu by remember { mutableStateOf(false) }
     var selectedPhrase by remember { mutableStateOf(0) }
@@ -707,8 +709,11 @@ internal fun VoiceRecorderScreen() {
 
     fun phrasesFor(level: PhraseLevel): List<String> {
         val imported = importedPhrases.filter { it.level == level && (importCategory.isBlank() || it.category.contains(importCategory.trim(), true)) && (importSubcategory.isBlank() || it.subcategory.contains(importSubcategory.trim(), true)) }.map { it.text }
-        if (importedOnly) return imported.distinct().filterNot { it.trim() in recordedTexts }
-        return (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported)
+        val all = if (importedOnly) imported else (PhraseCatalog.byLevel.getValue(level) + generatedByLevel[level].orEmpty() + imported)
+        val groupFiltered = if (level == PhraseLevel.LEVEL_1 && selectedLevel1Group != "အားလုံး") {
+            all.filter { it.trimStart().startsWith(selectedLevel1Group) }
+        } else all
+        return groupFiltered
             .distinct()
             .filterNot { it.trim() in recordedTexts }
     }
@@ -1011,7 +1016,7 @@ internal fun VoiceRecorderScreen() {
     }
 
     DisposableEffect(Unit) { onDispose { stopRecording(); recorderJob?.cancel(); player?.release() } }
-    LaunchedEffect(selectedLevel, importedPhrases, importCategory, importSubcategory, importedOnly, recordedTexts) {
+    LaunchedEffect(selectedLevel, selectedLevel1Group, importedPhrases, importCategory, importSubcategory, importedOnly, recordedTexts) {
         phrases = phrasesFor(selectedLevel)
         selectedPhrase = selectedPhrase.coerceIn(0, (phrases.lastIndex).coerceAtLeast(0))
     }
@@ -1140,6 +1145,32 @@ internal fun VoiceRecorderScreen() {
                         DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
                             PhraseLevel.entries.forEach { level ->
                                 DropdownMenuItem(enabled = !recording && current == null, text = { Text(level.title) }, onClick = { selectLevel(level); levelMenu = false })
+                            }
+                        }
+                    }
+                    if (selectedLevel == PhraseLevel.LEVEL_1) {
+                        Box {
+                            OutlinedButton(
+                                onClick = { level1GroupMenu = true },
+                                enabled = !recording && current == null,
+                                modifier = Modifier.testTag("level1_group_selector")
+                            ) {
+                                Text(if (selectedLevel1Group == "အားလုံး") "Level 1 အုပ်စု: အားလုံး" else "Level 1 အုပ်စု: ${selectedLevel1Group}ကြီး")
+                            }
+                            DropdownMenu(expanded = level1GroupMenu, onDismissRequest = { level1GroupMenu = false }) {
+                                listOf("အားလုံး", "က", "ခ", "ဂ").forEach { group ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (group == "အားလုံး") "အုပ်စုအားလုံး" else "$groupကြီး အုပ်စု") },
+                                        onClick = {
+                                            selectedLevel1Group = group
+                                            selectedPhrase = 0
+                                            current = null
+                                            trimStart = 0f
+                                            trimEnd = 0f
+                                            level1GroupMenu = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1402,7 +1433,7 @@ internal fun VoiceRecorderScreen() {
             // 9 — phrase list: items of the SAME root LazyColumn
             item(key = "phrase_list_header") {
                 Text(
-                    if (importedOnly) "${selectedLevel.title} · Imported Words (${phrases.size})"
+                    if (importedOnly) "${selectedLevel.title} · ${if (selectedLevel == PhraseLevel.LEVEL_1 && selectedLevel1Group != "အားလုံး") "${selectedLevel1Group}ကြီး · " else ""}Imported Words (${phrases.size})"
                     else "${selectedLevel.title} · Words (${phrases.size})",
                     fontWeight = FontWeight.Bold
                 )
