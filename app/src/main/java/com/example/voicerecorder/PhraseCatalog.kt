@@ -404,6 +404,44 @@ object PhraseCatalog {
             ဂွယ်
             ဂွက်
             ဂွတ်
+            င
+            ငါ
+            ငါ့
+            ငါး
+            ငိ
+            ငု
+            ငူ
+            ငူး
+            ငေ
+            ငေး
+            ငဲ
+            ငဲ့
+            ငေါ
+            ငေါ့
+            ငေါ်
+            ငို
+            ငို့
+            ငံ
+            ငံ့
+            ငင်
+            ငန်
+            ငန်း
+            ငမ်း
+            ငယ်
+            ငတ်
+            ငုတ်
+            ငုပ်
+            ငေါက်
+            ငုံ
+            ငုံ့
+            ငုံး
+            ငိုင်
+            ငိုက်
+            ငေါင်
+            ငေါင်း
+            ငှာ
+            ငှား
+            ငှက်
         """.trimIndent().lines().filter { it.isNotBlank() },
         PhraseLevel.LEVEL_2 to emptyList(),
         PhraseLevel.LEVEL_3 to emptyList()
