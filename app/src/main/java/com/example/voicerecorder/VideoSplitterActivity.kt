@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
@@ -225,11 +226,11 @@ class VideoSplitterActivity : ComponentActivity() {
                 .setEndPositionMs(endMs)
                 .build()
             val mediaItem = MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build()
-            // Media3 1.5.1: ချိုးအချိုးအစားမပျက်ဘဲ အတိုဘက် 720px၊ H.264 အတွက် အရှည်ဘက်ကို စုံကိန်းထားသည်။
+            // Media3 1.5.1: ချိုးအချိုးအစားမပျက်ဘဲ အတိုဘက် 544px၊ H.264 အတွက် အရှည်ဘက်ကို စုံကိန်းထားသည်။
             val landscape = sourceWidth >= sourceHeight
-            val longSide = (((if (landscape) sourceWidth.toDouble() / sourceHeight else sourceHeight.toDouble() / sourceWidth) * 720).roundToInt() + 1) / 2 * 2
-            val outputWidth = if (landscape) longSide else 720
-            val outputHeight = if (landscape) 720 else longSide
+            val longSide = (((if (landscape) sourceWidth.toDouble() / sourceHeight else sourceHeight.toDouble() / sourceWidth) * 544).roundToInt() + 1) / 2 * 2
+            val outputWidth = if (landscape) longSide else 544
+            val outputHeight = if (landscape) 544 else longSide
             val presentation = Presentation.createForWidthAndHeight(outputWidth, outputHeight, Presentation.LAYOUT_SCALE_TO_FIT)
             val edited = EditedMediaItem.Builder(mediaItem)
                 .setEffects(Effects(emptyList(), listOf<Effect>(presentation)))
@@ -250,6 +251,8 @@ class VideoSplitterActivity : ComponentActivity() {
             val encoderFactory = encoderFactoryBuilder.build()
 
             val t = Transformer.Builder(this)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -394,7 +397,7 @@ private fun VideoSplitterScreen(
                         Spacer(Modifier.height(18.dp))
                         Text("ဗီဒီယိုကို\nအပိုင်းခွဲပါ", color = Color.White, fontSize = 31.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
-                        Text("၄ မိနစ်စီ၊ 720p — ဖုန်းထဲမှာပဲ လုပ်ဆောင်ပေးပါတယ်", color = Color(0xFFD8E3F5), fontSize = 14.sp, lineHeight = 21.sp)
+                        Text("၄ မိနစ်စီ၊ 544p — ဖုန်းထဲမှာပဲ လုပ်ဆောင်ပေးပါတယ်", color = Color(0xFFD8E3F5), fontSize = 14.sp, lineHeight = 21.sp)
                         Spacer(Modifier.height(22.dp))
                         Button(
                             onClick = onChoose,
@@ -430,8 +433,8 @@ private fun VideoSplitterScreen(
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 SpecCard(Modifier.weight(1f), Icons.Default.Schedule, "၄ မိနစ်", "တစ်ပိုင်း")
-                SpecCard(Modifier.weight(1f), Icons.Default.VideoFile, "720p", "အတိုဘက်")
-                SpecCard(Modifier.weight(1f), Icons.Default.Movie, "~39 MB", "ရည်မှန်း")
+                SpecCard(Modifier.weight(1f), Icons.Default.VideoFile, "544p", "အတိုဘက်")
+                SpecCard(Modifier.weight(1f), Icons.Default.Movie, "≤43 MB", "အများဆုံး")
             }
 
             Spacer(Modifier.height(18.dp))

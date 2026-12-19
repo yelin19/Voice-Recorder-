@@ -6,16 +6,17 @@ Replaces the previous voice-recorder app with the Android video splitter impleme
 
 - Select a video using Android's document picker.
 - Split it into sequential clips of up to 240 seconds (`part_001.mp4`, `part_002.mp4`, …).
-- Scale portrait and landscape video so its shorter side is 720 pixels, preserving aspect ratio.
-- Encode H.264 video and AAC audio, targeting about 41 MB per four-minute clip and setting an FFmpeg VBV maximum rate to leave margin below 43 MB.
+- Scale portrait and landscape video so its shorter side is 544 pixels, preserving aspect ratio.
+- Encode H.264 video and AAC audio, targeting about 39 MB per four-minute clip.
+- Check each encoded part before saving; if it exceeds 43,000,000 bytes, retry with a lower video bitrate up to three times. Oversized parts are not saved if they still exceed the cap.
 - Save clips to `Movies/VideoSplitter` in the device's Movies library.
 
-The bitrate limit is an encoding target, not a mathematical hard file-size ceiling: container overhead, audio, and device encoder behavior can cause small variations. Shorter final clips use a higher computed bitrate up to the app's configured maximum.
+Shorter final clips use a higher computed bitrate up to the app's configured maximum. Retry performance and codec support depend on the phone's MediaCodec implementation.
 
 ## Build
 
 ```sh
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleRelease
 ```
 
 The app uses AndroidX Media3 Transformer (hardware H.264/AAC via MediaCodec). No FFmpeg dependency.
