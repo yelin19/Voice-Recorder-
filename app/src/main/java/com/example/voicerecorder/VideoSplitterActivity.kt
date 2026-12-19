@@ -71,8 +71,6 @@ import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EncoderSelector
-import androidx.media3.transformer.EncoderUtil
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
@@ -80,7 +78,6 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import com.google.common.collect.ImmutableList
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.min
@@ -239,6 +236,8 @@ class VideoSplitterActivity : ComponentActivity() {
                 .build()
 
             val encoderFactoryBuilder = DefaultEncoderFactory.Builder(this)
+                // Keep the requested bitrate; Media3 fallback otherwise clamps it to the codec's minimum.
+                .setEnableFallback(false)
                 .setRequestedVideoEncoderSettings(
                     VideoEncoderSettings.Builder()
                         .setBitrate(videoKbps * 1000)
@@ -248,15 +247,6 @@ class VideoSplitterActivity : ComponentActivity() {
                 .setRequestedAudioEncoderSettings(
                     AudioEncoderSettings.Builder().setBitrate(AUDIO_KBPS * 1000).build()
                 )
-            if (retry > 0) {
-                encoderFactoryBuilder.setVideoEncoderSelector(EncoderSelector { mimeType ->
-                    ImmutableList.copyOf(
-                        EncoderUtil.getSupportedEncoders(mimeType).filterNot {
-                            EncoderUtil.isHardwareAccelerated(it, mimeType)
-                        }
-                    )
-                })
-            }
             val encoderFactory = encoderFactoryBuilder.build()
 
             val t = Transformer.Builder(this)
@@ -270,7 +260,7 @@ class VideoSplitterActivity : ComponentActivity() {
                             if (retry < 3) {
                                 val lowerKbps = (videoKbps * MAX_OUTPUT_BYTES.toDouble() / actualBytes * 0.90)
                                     .toInt().coerceAtLeast(150)
-                                statusText.value = "အပိုင်း ${index + 1}: 43 MB ကျော်နေ၍ bitrate လျှော့ပြီး ပြန်လုပ်နေပါတယ်…"
+                                statusText.value = "အပိုင်း ${index + 1}: 43 MB ကျော်နေ၍ bitrate လျှော့ပြီး ပြန်လုပ်နေပါတယ် (${retry + 1}/3)…"
                                 encodePart(uri, index, total, durationMs, sourceWidth, sourceHeight, retry + 1, lowerKbps)
                             } else {
                                 showError("အမှား: အပိုင်း ${index + 1} ကို 43 MB အောက် မချနိုင်ပါ။ ဖိုင်ကြီးကို သိမ်းမထားပါ။")
