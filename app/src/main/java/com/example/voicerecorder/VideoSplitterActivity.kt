@@ -6,6 +6,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -69,12 +71,16 @@ import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EncoderSelector
+import androidx.media3.transformer.EncoderUtil
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.google.common.collect.ImmutableList
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.min
@@ -90,6 +96,7 @@ class VideoSplitterActivity : ComponentActivity() {
     companion object {
         const val SEGMENT_SEC = 240.0
         const val TARGET_MB = 39.0
+        const val MAX_OUTPUT_BYTES = 43_000_000L
         const val AUDIO_KBPS = 96
         const val MAX_VIDEO_KBPS = 3000
     }
@@ -99,6 +106,8 @@ class VideoSplitterActivity : ComponentActivity() {
     private val busy = mutableStateOf(false)
     private val progress = mutableFloatStateOf(0f)
     private var transformer: Transformer? = null
+    private val progressHandler = Handler(Looper.getMainLooper())
+    private var progressTicker: Runnable? = null
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -180,7 +189,16 @@ class VideoSplitterActivity : ComponentActivity() {
         }.apply { name = "video-metadata-reader"; start() }
     }
 
-    private fun encodePart(uri: Uri, index: Int, total: Int, durationMs: Long, sourceWidth: Int, sourceHeight: Int) {
+    private fun encodePart(
+        uri: Uri,
+        index: Int,
+        total: Int,
+        durationMs: Long,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        retry: Int = 0,
+        requestedVideoKbps: Int? = null
+    ) {
         if (index >= total) {
             progress.floatValue = 1f
             statusText.value = "ပြီးပါပြီ — Movies/VideoSplitter ထဲမှာ ကြည့်ပါ"
@@ -195,13 +213,13 @@ class VideoSplitterActivity : ComponentActivity() {
             return
         }
 
-        val videoKbps = ((TARGET_MB * 8000.0 / lengthSec) - AUDIO_KBPS)
-            .toInt().coerceIn(300, MAX_VIDEO_KBPS)
+        val videoKbps = requestedVideoKbps ?: ((TARGET_MB * 8000.0 / lengthSec) - AUDIO_KBPS)
+            .toInt().coerceIn(150, MAX_VIDEO_KBPS)
         val name = "part_%03d.mp4".format(index + 1)
         val output = File(cacheDir, name)
         if (output.exists()) output.delete()
 
-        statusText.value = "အပိုင်း ${index + 1}/$total ကို encode လုပ်နေပါတယ်…"
+        statusText.value = "အပိုင်း ${index + 1}/$total ကို encode လုပ်နေပါတယ်… 0%"
         progress.floatValue = index.toFloat() / total.coerceAtLeast(1)
 
         try {
@@ -220,23 +238,45 @@ class VideoSplitterActivity : ComponentActivity() {
                 .setEffects(Effects(emptyList(), listOf<Effect>(presentation)))
                 .build()
 
-            val encoderFactory = DefaultEncoderFactory.Builder(this)
+            val encoderFactoryBuilder = DefaultEncoderFactory.Builder(this)
                 .setRequestedVideoEncoderSettings(
                     VideoEncoderSettings.Builder()
                         .setBitrate(videoKbps * 1000)
-                        // VBR is supported by a wider range of Android hardware H.264 encoders.
                         .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                         .build()
                 )
                 .setRequestedAudioEncoderSettings(
                     AudioEncoderSettings.Builder().setBitrate(AUDIO_KBPS * 1000).build()
                 )
-                .build()
+            if (retry > 0) {
+                encoderFactoryBuilder.setVideoEncoderSelector(EncoderSelector { mimeType ->
+                    ImmutableList.copyOf(
+                        EncoderUtil.getSupportedEncoders(mimeType).filterNot {
+                            EncoderUtil.isHardwareAccelerated(it, mimeType)
+                        }
+                    )
+                })
+            }
+            val encoderFactory = encoderFactoryBuilder.build()
 
             val t = Transformer.Builder(this)
                 .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        stopProgressUpdates()
+                        if (output.length() > MAX_OUTPUT_BYTES) {
+                            val actualBytes = output.length()
+                            output.delete()
+                            if (retry < 3) {
+                                val lowerKbps = (videoKbps * MAX_OUTPUT_BYTES.toDouble() / actualBytes * 0.90)
+                                    .toInt().coerceAtLeast(150)
+                                statusText.value = "အပိုင်း ${index + 1}: 43 MB ကျော်နေ၍ bitrate လျှော့ပြီး ပြန်လုပ်နေပါတယ်…"
+                                encodePart(uri, index, total, durationMs, sourceWidth, sourceHeight, retry + 1, lowerKbps)
+                            } else {
+                                showError("အမှား: အပိုင်း ${index + 1} ကို 43 MB အောက် မချနိုင်ပါ။ ဖိုင်ကြီးကို သိမ်းမထားပါ။")
+                            }
+                            return
+                        }
                         Thread {
                             try {
                                 if (!saveToMovies(output, name)) throw IllegalStateException("Movies folder ထဲသိမ်းမရပါ")
@@ -250,6 +290,7 @@ class VideoSplitterActivity : ComponentActivity() {
                     }
 
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        stopProgressUpdates()
                         output.delete()
                         showError("အမှား: အပိုင်း ${index + 1} မလုပ်နိုင်ပါ: ${exportException.errorCodeName} ${exportException.localizedMessage ?: ""}")
                     }
@@ -257,10 +298,35 @@ class VideoSplitterActivity : ComponentActivity() {
                 .build()
             transformer = t
             t.start(edited, output.absolutePath)
+            startProgressUpdates(t, index, total)
         } catch (e: Throwable) {
+            stopProgressUpdates()
             output.delete()
             showError("အမှား: Encoder ကို စတင်မရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
+    }
+
+    private fun startProgressUpdates(activeTransformer: Transformer, index: Int, total: Int) {
+        stopProgressUpdates()
+        val ticker = object : Runnable {
+            override fun run() {
+                if (transformer !== activeTransformer || !busy.value) return
+                val holder = ProgressHolder()
+                if (activeTransformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    val partProgress = holder.progress.coerceIn(0, 100)
+                    progress.floatValue = (index + partProgress / 100f) / total.coerceAtLeast(1)
+                    statusText.value = "အပိုင်း ${index + 1}/$total ကို encode လုပ်နေပါတယ်… $partProgress%"
+                }
+                progressHandler.postDelayed(this, 1000)
+            }
+        }
+        progressTicker = ticker
+        progressHandler.post(ticker)
+    }
+
+    private fun stopProgressUpdates() {
+        progressTicker?.let(progressHandler::removeCallbacks)
+        progressTicker = null
     }
 
     private fun saveToMovies(file: File, name: String): Boolean {
