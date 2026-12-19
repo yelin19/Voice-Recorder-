@@ -11,8 +11,8 @@ android {
         applicationId = "com.yelin19.burmesevoicerecorder"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -32,6 +32,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    // LGPL variant; use Android's hardware H.264 encoder rather than GPL-only x264.
-    implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full:7.1.6")
+    // Android ရဲ့ hardware H.264 encoder ကို သုံးတဲ့ Media3 Transformer (FFmpeg မလိုတော့ပါ)
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("androidx.media3:media3-common:1.5.1")
 }

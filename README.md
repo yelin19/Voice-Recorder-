@@ -18,7 +18,7 @@ The bitrate limit is an encoding target, not a mathematical hard file-size ceili
 ./gradlew assembleDebug
 ```
 
-The app uses the maintained LGPL FFmpegKit-compatible `dev.ffmpegkit-maintained:ffmpeg-kit-full:7.1.6` Android artifact from Maven Central and Android's hardware `h264_mediacodec` encoder. It intentionally does not use the GPL-only x264 artifact.
+The app uses AndroidX Media3 Transformer (hardware H.264/AAC via MediaCodec). No FFmpeg dependency.
 
 ## Source
 

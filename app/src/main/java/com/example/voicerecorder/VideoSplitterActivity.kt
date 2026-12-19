@@ -2,11 +2,13 @@ package com.example.voicerecorder
 
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -59,18 +61,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFmpegKitConfig
-import com.arthenica.ffmpegkit.ReturnCode
+import androidx.annotation.OptIn
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val Ink = Color(0xFF152447)
 private val Muted = Color(0xFF68758E)
 private val Mint = Color(0xFF42D7C4)
 private val Page = Color(0xFFF4F6FB)
 
+@OptIn(UnstableApi::class)
 class VideoSplitterActivity : ComponentActivity() {
     companion object {
         const val SEGMENT_SEC = 240.0
@@ -83,6 +98,7 @@ class VideoSplitterActivity : ComponentActivity() {
     private val selectedName = mutableStateOf("")
     private val busy = mutableStateOf(false)
     private val progress = mutableFloatStateOf(0f)
+    private var transformer: Transformer? = null
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -93,6 +109,8 @@ class VideoSplitterActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
+        showPreviousCrash()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MaterialTheme {
@@ -107,12 +125,31 @@ class VideoSplitterActivity : ComponentActivity() {
         }
     }
 
+    // App ပိတ်သွားရင် အကြောင်းရင်းကို သိမ်းထားပြီး နောက်တစ်ခါဖွင့်ရင် ပြပေးမယ်
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                File(filesDir, "crash.txt").writeText(Log.getStackTraceString(error).take(1500))
+            } catch (_: Throwable) { }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun showPreviousCrash() {
+        val file = File(filesDir, "crash.txt")
+        if (!file.exists()) return
+        val text = try { file.readText().lineSequence().take(6).joinToString("\n") } catch (_: Throwable) { "" }
+        file.delete()
+        statusText.value = "အမှား: ယခင်အကြိမ်မှာ app ပိတ်သွားခဲ့သည်\n$text"
+    }
+
     private fun displayName(uri: Uri): String = try {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
         } ?: "ရွေးထားသော ဗီဒီယို"
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         "ရွေးထားသော ဗီဒီယို"
     }
 
@@ -121,81 +158,107 @@ class VideoSplitterActivity : ComponentActivity() {
         progress.floatValue = 0f
         statusText.value = "ဗီဒီယိုကို ဖတ်နေပါတယ်…"
         Thread {
-            var retriever: MediaMetadataRetriever? = null
+            val retriever = MediaMetadataRetriever()
             try {
-                try {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: SecurityException) {
-                    // The picker may grant a temporary read permission instead.
-                }
-                retriever = MediaMetadataRetriever()
                 retriever.setDataSource(this, uri)
                 val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                val durationSec = durationMs / 1000.0
-                if (durationSec <= 0.0) {
-                    showError("ဗီဒီယိုကြာချိန်ကို မဖတ်နိုင်ပါ။ အခြားဗီဒီယိုတစ်ခု ရွေးကြည့်ပါ။")
+                var width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                var height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rotation == 90 || rotation == 270) { val t = width; width = height; height = t }
+                if (durationMs <= 0L || width <= 0 || height <= 0) {
+                    showError("အမှား: ဗီဒီယိုအချက်အလက်ကို မဖတ်နိုင်ပါ။ အခြားဗီဒီယိုတစ်ခု ရွေးကြည့်ပါ။")
                     return@Thread
                 }
-                val input = FFmpegKitConfig.getSafParameterForRead(this, uri)
-                val total = ceil(durationSec / SEGMENT_SEC).toInt()
-                runOnUiThread { encodePart(input, 0, total, durationSec) }
-            } catch (e: Exception) {
-                showError("ဗီဒီယိုကို ဖွင့်မရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
+                val total = ceil(durationMs / 1000.0 / SEGMENT_SEC).toInt()
+                runOnUiThread { encodePart(uri, 0, total, durationMs, width, height) }
+            } catch (t: Throwable) {
+                showError("အမှား: ဗီဒီယိုကို ဖွင့်မရပါ: ${t.localizedMessage ?: t.javaClass.simpleName}")
             } finally {
-                try { retriever?.release() } catch (_: Exception) { }
+                try { retriever.release() } catch (_: Throwable) { }
             }
         }.apply { name = "video-metadata-reader"; start() }
     }
 
-    private fun encodePart(input: String, index: Int, total: Int, durationSec: Double) {
+    private fun encodePart(uri: Uri, index: Int, total: Int, durationMs: Long, sourceWidth: Int, sourceHeight: Int) {
         if (index >= total) {
             progress.floatValue = 1f
             statusText.value = "ပြီးပါပြီ — Movies/VideoSplitter ထဲမှာ ကြည့်ပါ"
             busy.value = false
             return
         }
-        val start = index * SEGMENT_SEC
-        val length = min(SEGMENT_SEC, durationSec - start)
-        if (length < 1.0) {
-            encodePart(input, index + 1, total, durationSec)
+        val startMs = (index * SEGMENT_SEC * 1000).toLong()
+        val endMs = min(durationMs, ((index + 1) * SEGMENT_SEC * 1000).toLong())
+        val lengthSec = (endMs - startMs) / 1000.0
+        if (lengthSec < 1.0) {
+            encodePart(uri, index + 1, total, durationMs, sourceWidth, sourceHeight)
             return
         }
 
-        val videoKbps = ((TARGET_MB * 8000.0 / length) - AUDIO_KBPS)
+        val videoKbps = ((TARGET_MB * 8000.0 / lengthSec) - AUDIO_KBPS)
             .toInt().coerceIn(300, MAX_VIDEO_KBPS)
         val name = "part_%03d.mp4".format(index + 1)
         val output = File(cacheDir, name)
-        val args = arrayOf(
-            "-y", "-ss", start.toString(), "-i", input, "-t", length.toString(),
-            "-vf", "scale=w='if(gt(iw,ih),-2,720)':h='if(gt(iw,ih),720,-2)'",
-            "-c:v", "h264_mediacodec", "-b:v", "${videoKbps}k",
-            "-maxrate", "${videoKbps}k", "-bufsize", "${videoKbps * 2}k",
-            "-c:a", "aac", "-b:a", "${AUDIO_KBPS}k",
-            "-movflags", "+faststart", output.absolutePath
-        )
+        if (output.exists()) output.delete()
+
         statusText.value = "အပိုင်း ${index + 1}/$total ကို encode လုပ်နေပါတယ်…"
         progress.floatValue = index.toFloat() / total.coerceAtLeast(1)
+
         try {
-            FFmpegKit.executeWithArgumentsAsync(args) { session ->
-                try {
-                    if (ReturnCode.isSuccess(session.returnCode)) {
-                        if (!saveToMovies(output, name)) throw IllegalStateException("Movies folder ထဲသိမ်းမရပါ")
-                        output.delete()
-                        runOnUiThread { encodePart(input, index + 1, total, durationSec) }
-                    } else {
-                        output.delete()
-                        val reason = session.failStackTrace?.lineSequence()?.lastOrNull()?.take(100)
-                            ?: "Encoder (${session.returnCode})"
-                        showError("အပိုင်း ${index + 1} မလုပ်နိုင်ပါ: $reason")
+            val clip = MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startMs)
+                .setEndPositionMs(endMs)
+                .build()
+            val mediaItem = MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build()
+            // Media3 1.5.1: ချိုးအချိုးအစားမပျက်ဘဲ အတိုဘက် 720px၊ H.264 အတွက် အရှည်ဘက်ကို စုံကိန်းထားသည်။
+            val landscape = sourceWidth >= sourceHeight
+            val longSide = (((if (landscape) sourceWidth.toDouble() / sourceHeight else sourceHeight.toDouble() / sourceWidth) * 720).roundToInt() + 1) / 2 * 2
+            val outputWidth = if (landscape) longSide else 720
+            val outputHeight = if (landscape) 720 else longSide
+            val presentation = Presentation.createForWidthAndHeight(outputWidth, outputHeight, Presentation.LAYOUT_SCALE_TO_FIT)
+            val edited = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), listOf<Effect>(presentation)))
+                .build()
+
+            val encoderFactory = DefaultEncoderFactory.Builder(this)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(videoKbps * 1000)
+                        .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                        .build()
+                )
+                .setRequestedAudioEncoderSettings(
+                    AudioEncoderSettings.Builder().setBitrate(AUDIO_KBPS * 1000).build()
+                )
+                .build()
+
+            val t = Transformer.Builder(this)
+                .setEncoderFactory(encoderFactory)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        Thread {
+                            try {
+                                if (!saveToMovies(output, name)) throw IllegalStateException("Movies folder ထဲသိမ်းမရပါ")
+                                output.delete()
+                                runOnUiThread { encodePart(uri, index + 1, total, durationMs, sourceWidth, sourceHeight) }
+                            } catch (e: Throwable) {
+                                output.delete()
+                                showError("အမှား: ဖိုင်သိမ်းမရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
+                            }
+                        }.start()
                     }
-                } catch (e: Exception) {
-                    output.delete()
-                    showError("ဖိုင်သိမ်းမရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
-                }
-            }
-        } catch (e: Exception) {
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        output.delete()
+                        showError("အမှား: အပိုင်း ${index + 1} မလုပ်နိုင်ပါ: ${exportException.errorCodeName} ${exportException.localizedMessage ?: ""}")
+                    }
+                })
+                .build()
+            transformer = t
+            t.start(edited, output.absolutePath)
+        } catch (e: Throwable) {
             output.delete()
-            showError("Encoder ကို စတင်မရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
+            showError("အမှား: Encoder ကို စတင်မရပါ: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
     }
 
@@ -212,7 +275,7 @@ class VideoSplitterActivity : ComponentActivity() {
             stream.use { output -> file.inputStream().use { input -> input.copyTo(output) } }
             val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             contentResolver.update(destination, ready, null, null) > 0
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             contentResolver.delete(destination, null, null)
             throw e
         }
@@ -322,7 +385,7 @@ private fun VideoSplitterScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(Modifier.fillMaxWidth().padding(17.dp)) {
-                    val hasError = status.contains("မရ") || status.contains("မလုပ်") || status.contains("မဖွင့်") || status.contains("Encoder")
+                    val hasError = status.startsWith("အမှား") || status.contains("မရ") || status.contains("မလုပ်") || status.contains("မဖွင့်") || status.contains("Encoder")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (status.startsWith("ပြီးပါပြီ")) Icons.Default.CheckCircle else Icons.Default.FolderOpen,
                             null, tint = if (status.startsWith("ပြီးပါပြီ")) Color(0xFF1A9B82) else if (hasError) Color(0xFFBE4B49) else Color(0xFF5475AE), modifier = Modifier.size(22.dp))
