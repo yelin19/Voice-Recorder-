@@ -89,7 +89,7 @@ private val Page = Color(0xFFF4F6FB)
 class VideoSplitterActivity : ComponentActivity() {
     companion object {
         const val SEGMENT_SEC = 240.0
-        const val TARGET_MB = 41.0
+        const val TARGET_MB = 39.0
         const val AUDIO_KBPS = 96
         const val MAX_VIDEO_KBPS = 3000
     }
@@ -224,7 +224,8 @@ class VideoSplitterActivity : ComponentActivity() {
                 .setRequestedVideoEncoderSettings(
                     VideoEncoderSettings.Builder()
                         .setBitrate(videoKbps * 1000)
-                        .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                        // VBR is supported by a wider range of Android hardware H.264 encoders.
+                        .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                         .build()
                 )
                 .setRequestedAudioEncoderSettings(
@@ -374,7 +375,7 @@ private fun VideoSplitterScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 SpecCard(Modifier.weight(1f), Icons.Default.Schedule, "၄ မိနစ်", "တစ်ပိုင်း")
                 SpecCard(Modifier.weight(1f), Icons.Default.VideoFile, "720p", "အတိုဘက်")
-                SpecCard(Modifier.weight(1f), Icons.Default.Movie, "~41 MB", "ရည်မှန်း")
+                SpecCard(Modifier.weight(1f), Icons.Default.Movie, "~39 MB", "ရည်မှန်း")
             }
 
             Spacer(Modifier.height(18.dp))
